@@ -29,6 +29,12 @@ window.APOLLO_CONFIG = {
           "unit": "all",
           "role": "Administrator"
         },
+         {
+          "email": "panda_ss@apollohospitals.com",
+          "name": "Corporate Head Office Administrator",
+          "unit": "all",
+          "role": "Administrator"
+        },
         {
           "email": "933054@apollohospitals.com",
           "name": "Corporate Head Office Administrator",
