@@ -1170,13 +1170,17 @@
 
     window.rebuildUnifiedTariffsAndUI = function() {
         try {
+            window.cachedServiceIds = null;
+            window.cachedServiceDescs = null;
             buildUnifiedTariffs();
             if (typeof calculateMetrics === 'function') calculateMetrics();
+            if (typeof updateDatabaseDashboard === 'function') updateDatabaseDashboard();
             if (typeof populateDropdowns === 'function') populateDropdowns();
             if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
             if (typeof updateTabBadges === 'function') updateTabBadges();
             if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
             if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+            if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
         } catch (e) {
             console.warn('[Apollo Tariffs] UI rebuild warning:', e);
         }
@@ -1810,8 +1814,13 @@
 
     // Calculations for upper statistics card
     function calculateMetrics() {
-        // Total Master Codes 2026
-        statTotalEl.textContent = TARIFF_DATA.length.toLocaleString();
+        // Total Master Codes (active unit or loaded tariffs)
+        const activeBu = (typeof auditBuSelect !== 'undefined' && auditBuSelect && auditBuSelect.value) || window.currentUserUnit || '';
+        const unitDeployed = (window.TARIFF_DEPLOYED_BY_UNIT && activeBu && window.TARIFF_DEPLOYED_BY_UNIT[activeBu]) || [];
+        const totalDisplay = (TARIFF_DATA && TARIFF_DATA.length > 0)
+            ? TARIFF_DATA.length
+            : (UNIFIED_TARIFFS && UNIFIED_TARIFFS.length > 0 ? UNIFIED_TARIFFS.length : unitDeployed.length);
+        if (statTotalEl) statTotalEl.textContent = totalDisplay.toLocaleString();
 
         // Historical SOC Codes unique count
         let histIds = new Set();
@@ -12684,6 +12693,106 @@
         return u;
     }
 
+    const DEFAULT_APOLLO_OVERRIDE_DEPARTMENTS = [
+        "Anesthesiology", "Blood Bank", "Cardiology", "Cardio Thoracic Surgery (CTVS)",
+        "Consultation", "Critical Care", "CT Scan", "Dental", "Dermatology",
+        "Diagnostics", "Dietary", "ECG / Echo", "Emergency", "Endocrinology",
+        "Endoscopy", "ENT", "Gastroenterology", "General Medicine", "General Surgery",
+        "Gynaecology & Obstetrics", "Haematology", "Histopathology", "Investigations",
+        "Lab / Pathology", "Microbiology", "MRI", "Nephrology", "Neurology",
+        "Neuro Surgery", "Nuclear Medicine", "Nursing Charges", "Oncology",
+        "Operation Theatre (OT)", "Ophthalmology", "Orthopaedics", "Paediatrics",
+        "Pharmacy / Consumables", "Physiotherapy", "Plastic Surgery", "Procedures",
+        "Psychiatry", "Pulmonology", "Radiology", "Rheumatology", "Room Rent",
+        "Ultrasound (USG)", "Urology", "Vascular Surgery", "X-Ray", "Others"
+    ];
+
+    function getActiveUnitTariffDatasetsForOverrides() {
+        const activeUnit = getActiveOverrideUnit();
+        const datasets = [];
+        const addArr = (arr) => { if (Array.isArray(arr) && arr.length > 0) datasets.push(arr); };
+
+        // 1. Active unit's deployed/folder tariffs + global tariffs + active ingested SOC
+        if (window.TARIFF_DEPLOYED_BY_UNIT && activeUnit && window.TARIFF_DEPLOYED_BY_UNIT[activeUnit]) {
+            addArr(window.TARIFF_DEPLOYED_BY_UNIT[activeUnit]);
+        }
+        if (window.TARIFF_DEPLOYED_BY_UNIT && window.TARIFF_DEPLOYED_BY_UNIT['global']) {
+            addArr(window.TARIFF_DEPLOYED_BY_UNIT['global']);
+        }
+        if (window.TARIFF_DEPLOYED_BY_ID && typeof window.TARIFF_DEPLOYED_BY_ID === 'object') {
+            const mergedDeps = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
+            mergedDeps.forEach(dep => {
+                if (!dep || !dep.deployment_id) return;
+                const matches = (activeUnit === 'all')
+                    || dep.unit_code === activeUnit
+                    || dep.target_scope === activeUnit
+                    || dep.unit_code === 'global'
+                    || dep.target_scope === 'global'
+                    || (Array.isArray(dep.target_units) && dep.target_units.includes(activeUnit));
+                if (matches && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) {
+                    addArr(window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]);
+                }
+            });
+        }
+        if (Array.isArray(window.TARIFF_CUSTOM_INGESTED) && window.TARIFF_CUSTOM_INGESTED.length > 0) {
+            const ingUnit = window.ACTIVE_CUSTOM_INGESTED_UNIT;
+            if (!ingUnit || ingUnit === 'all' || ingUnit === activeUnit || activeUnit === 'all') {
+                addArr(window.TARIFF_CUSTOM_INGESTED);
+            }
+        }
+
+        // 2. Unit-specific migrated built-in schedules (strictly scoped to their unit)
+        if (activeUnit === 'international' || activeUnit === 'guwahati' || activeUnit === 'all') {
+            if (typeof TARIFF_DATA !== 'undefined') addArr(TARIFF_DATA);
+            if (typeof TARIFF_2025 !== 'undefined') addArr(TARIFF_2025);
+            if (typeof TARIFF_2024 !== 'undefined') addArr(TARIFF_2024);
+        }
+        if (activeUnit === 'excelcare' || activeUnit === 'all') {
+            if (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined') addArr(TARIFF_EXCELCARE_GIPSA_2026);
+            if (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined') addArr(TARIFF_EXCELCARE_CASH_2026_27);
+            if (typeof TARIFF_EXCELCARE_2025 !== 'undefined') addArr(TARIFF_EXCELCARE_2025);
+            if (typeof TARIFF_EXCELCARE_OIL_INDIA_2025_27 !== 'undefined') addArr(TARIFF_EXCELCARE_OIL_INDIA_2025_27);
+        }
+        if (activeUnit === 'kolkata' || activeUnit === 'all') {
+            if (typeof TARIFF_KOLKATA_SOC !== 'undefined') addArr(TARIFF_KOLKATA_SOC);
+            if (typeof TARIFF_KOLKATA_PKG !== 'undefined') addArr(TARIFF_KOLKATA_PKG);
+        }
+        return datasets;
+    }
+
+    function refreshOverrideDepartments() {
+        const deptsMap = new Map(); // lowercase -> display label
+        const addDept = (d) => {
+            if (!d) return;
+            const clean = String(d).trim();
+            if (!clean || clean === '0' || clean.toLowerCase() === 'n/a') return;
+            const key = clean.toLowerCase();
+            if (!deptsMap.has(key)) deptsMap.set(key, clean);
+        };
+
+        const datasets = getActiveUnitTariffDatasetsForOverrides();
+        datasets.forEach(arr => {
+            arr.forEach(item => {
+                if (!item) return;
+                addDept(item.dept || item.department || item.category);
+            });
+        });
+
+        // Also include any departments that already have saved custom overrides for this unit
+        if (window.customDeptDiscounts && typeof window.customDeptDiscounts === 'object') {
+            Object.keys(window.customDeptDiscounts).forEach(addDept);
+        }
+
+        // If unit has no uploaded SOC departments yet (or very few), include standard Apollo hospital departments so list is never blank
+        if (deptsMap.size < 5) {
+            DEFAULT_APOLLO_OVERRIDE_DEPARTMENTS.forEach(addDept);
+        }
+
+        allDepartmentsList = Array.from(deptsMap.values()).sort((a, b) => a.localeCompare(b));
+        if (typeof renderDeptDiscounts === 'function') renderDeptDiscounts();
+    }
+    window.refreshOverrideDepartments = refreshOverrideDepartments;
+
     window.loadUnitCustomDiscounts = function() {
         const activeUnit = getActiveOverrideUnit();
         try {
@@ -12694,7 +12803,7 @@
             window.customDeptDiscounts = {};
             window.customItemDiscounts = {};
         }
-        if (typeof renderDeptDiscounts === 'function') renderDeptDiscounts();
+        refreshOverrideDepartments();
         if (typeof renderItemDiscounts === 'function') renderItemDiscounts();
     };
 
@@ -12703,13 +12812,7 @@
     let allDepartmentsList = [];
 
     function initCustomOverrides() {
-        if (typeof TARIFF_DATA !== 'undefined' && Array.isArray(TARIFF_DATA)) {
-            const depts = new Set();
-            TARIFF_DATA.forEach(item => {
-                if (item.dept) depts.add(item.dept);
-            });
-            allDepartmentsList = Array.from(depts).sort();
-        }
+        refreshOverrideDepartments();
 
         const btnToggleDepts = document.getElementById('btn-toggle-depts');
         const btnToggleItems = document.getElementById('btn-toggle-items');
@@ -12792,11 +12895,30 @@
                     return;
                 }
                 
-                if (typeof TARIFF_DATA !== 'undefined' && Array.isArray(TARIFF_DATA)) {
-                    const matches = TARIFF_DATA.filter(item => 
-                        (item.id && String(item.id).includes(query)) || 
-                        (item.name && String(item.name).toUpperCase().includes(query))
-                    ).slice(0, 30);
+                const unitDatasets = getActiveUnitTariffDatasetsForOverrides();
+                if (unitDatasets.length > 0) {
+                    const seenIds = new Set();
+                    const matches = [];
+                    for (const ds of unitDatasets) {
+                        for (const item of ds) {
+                            if (!item) continue;
+                            const idStr = String(item.id || item.code || item.service_code || '').trim();
+                            const nameStr = String(item.name || item.description || '').trim();
+                            if (!idStr && !nameStr) continue;
+                            const dedupKey = (idStr || nameStr).toUpperCase();
+                            if (seenIds.has(dedupKey)) continue;
+                            if (idStr.toUpperCase().includes(query) || nameStr.toUpperCase().includes(query)) {
+                                seenIds.add(dedupKey);
+                                matches.push({
+                                    id: idStr,
+                                    name: nameStr || idStr,
+                                    dept: item.dept || item.department || ''
+                                });
+                                if (matches.length >= 30) break;
+                            }
+                        }
+                        if (matches.length >= 30) break;
+                    }
 
                     if (matches.length === 0) {
                         suggestionsDiv.innerHTML = '<div style="padding: 0.5rem; font-size: 0.75rem; color: var(--text-muted); text-align: center;">No matches found</div>';
@@ -12828,6 +12950,9 @@
                             });
                         });
                     }
+                    suggestionsDiv.style.display = 'block';
+                } else {
+                    suggestionsDiv.innerHTML = '<div style="padding: 0.5rem; font-size: 0.75rem; color: var(--text-muted); text-align: center;">No tariffs loaded for this hospital unit yet</div>';
                     suggestionsDiv.style.display = 'block';
                 }
             });
@@ -14988,6 +15113,8 @@
             } else if (loadedDeps.length > 0) {
                 if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
                 if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+                if (typeof calculateMetrics === 'function') calculateMetrics();
+                if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
             }
             if (loadedDeps.length > 0) {
                 console.log(`[Apollo Tariffs] Loaded ${loadedDeps.length} tariff JSON(s) from tariffs/${folderCode}/`);
