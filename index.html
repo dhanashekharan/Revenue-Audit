@@ -941,6 +941,19 @@
         <div class="controls-card" style="background-color: var(--bg-card); margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; align-items: end;">
                 <div class="input-group" style="padding: 0; margin: 0;">
+                    <label for="soc-target-unit-select" style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Hospital Unit (Strict Isolation) *</label>
+                    <select id="soc-target-unit-select" onchange="if(typeof window.onIngesterUnitChanged==='function') window.onIngesterUnitChanged(this.value)" class="form-control" style="font-size: 0.82rem; padding: 0.45rem 0.65rem; font-weight: 700;">
+                        <option value="chennai_greams">🏥 Apollo Main Hospital, Chennai (Greams Road)</option>
+                        <option value="excelcare">🏥 Apollo Excelcare Hospital, Guwahati</option>
+                        <option value="kolkata">🏥 Apollo Multispeciality Hospitals, Kolkata</option>
+                        <option value="international">🌐 Apollo International Cash Hub</option>
+                        <option value="hyd_jubilee">🏥 Apollo Hospitals, Hyderabad (Jubilee Hills)</option>
+                        <option value="delhi_indraprastha">🏥 Indraprastha Apollo Hospitals, New Delhi</option>
+                        <option value="blr_bannerghatta">🏥 Apollo Hospitals, Bangalore (Bannerghatta)</option>
+                        <option value="bhubaneswar">🏥 Apollo Hospitals, Bhubaneswar</option>
+                    </select>
+                </div>
+                <div class="input-group" style="padding: 0; margin: 0;">
                     <label for="soc-template-select" style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">SOC Template / Mapping Schema</label>
                     <select id="soc-template-select" class="form-control" style="font-size: 0.82rem; padding: 0.45rem 0.65rem;">
                         <option value="">Auto-Detect Heuristic Aliases (Recommended)</option>
@@ -1090,17 +1103,44 @@
 
             <!-- COLUMN MAPPING EDITOR ACCORDION / BOX -->
             <div id="soc-column-mapping-card" class="controls-card" style="background-color: var(--bg-card); border: 1px solid var(--border); padding: 1.25rem; display: none;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem;">
                     <div>
-                        <h4 style="margin: 0 0 0.15rem 0; font-size: 0.95rem; font-weight: 800; color: var(--text-main);">Column Mapping Resolution</h4>
-                        <p style="margin: 0; font-size: 0.75rem; color: var(--text-muted);">Adjust or override how document columns map to canonical SOC master fields.</p>
+                        <h4 style="margin: 0 0 0.15rem 0; font-size: 0.95rem; font-weight: 800; color: var(--text-main);">Column Mapping &amp; Dynamic Bed Categories</h4>
+                        <p style="margin: 0; font-size: 0.75rem; color: var(--text-muted);">Map document columns to canonical fields and add, rename, or remove hospital bed categories (ICU, NICU, PICU, CTVS ICU, Single, Twin, Deluxe, Suite, etc.).</p>
                     </div>
-                    <button id="btn-reapply-mapping" class="export-btn" style="background: var(--accent, #6366f1); color: white; border-color: var(--accent, #6366f1); font-size: 0.75rem; font-weight: 700;">
-                        Re-Apply Mappings
-                    </button>
+                    <div style="display: flex; gap: 0.5rem; align-items: center;">
+                        <button type="button" id="btn-add-bed-category" onclick="window.promptAddBedCategory()" class="export-btn" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); font-size: 0.75rem; font-weight: 700;">
+                            + Add Bed Category
+                        </button>
+                        <button id="btn-reapply-mapping" class="export-btn" style="background: var(--accent, #6366f1); color: white; border-color: var(--accent, #6366f1); font-size: 0.75rem; font-weight: 700;">
+                            Re-Apply Mappings
+                        </button>
+                    </div>
                 </div>
-                <div id="soc-mapping-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0.75rem; max-height: 320px; overflow-y: auto; padding: 0.5rem; background: var(--bg-page); border-radius: 8px; border: 1px solid var(--border);">
-                    <!-- Dynamic column mapping selectors rendered here -->
+                <div id="soc-mapping-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0.75rem; max-height: 280px; overflow-y: auto; padding: 0.65rem; background: var(--bg-page); border-radius: 8px; border: 1px solid var(--border); margin-bottom: 1rem;">
+                    <!-- Core canonical column mapping selectors rendered here -->
+                </div>
+                <div style="border-top: 1px solid var(--border); padding-top: 0.85rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.6rem;">
+                        <div>
+                            <h5 style="margin: 0; font-size: 0.84rem; font-weight: 800; color: #818cf8;">🏥 Bed / Ward Categories (Unlimited — Auto-Detected &amp; Customizable)</h5>
+                            <span style="font-size: 0.71rem; color: var(--text-muted);">Every mapped bed category is stored separately and matched accurately during billing audit (including ICU, MICU, SICU, NICU, PICU, HDU, Isolation, Deluxe, Suite, etc.).</span>
+                        </div>
+                        <button type="button" onclick="window.resetDefaultBedCategories()" class="export-btn" style="padding: 0.25rem 0.55rem; font-size: 0.7rem; background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border);">
+                            Reset Defaults
+                        </button>
+                    </div>
+                    <!-- Inline Add New Bed Category Bar -->
+                    <div style="display: grid; grid-template-columns: 1.3fr 1.6fr auto; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; padding: 0.55rem; background: rgba(99, 102, 241, 0.06); border: 1px dashed rgba(99, 102, 241, 0.35); border-radius: 8px;">
+                        <input type="text" id="new-bed-cat-name" class="form-control" placeholder="New Bed Category Name (e.g. CTVS ICU, Triple Sharing, Isolation)" style="font-size: 0.76rem; padding: 0.35rem 0.55rem;">
+                        <input type="text" id="new-bed-cat-aliases" class="form-control" placeholder="Bill Aliases (comma-separated, e.g. CTVS-ICU, CARDIAC ICU)" style="font-size: 0.76rem; padding: 0.35rem 0.55rem;">
+                        <button type="button" onclick="window.addCustomBedCategoryFromBar()" class="export-btn" style="background: #10b981; color: #fff; border: none; font-size: 0.75rem; font-weight: 700; padding: 0.4rem 0.8rem; border-radius: 6px; white-space: nowrap; cursor: pointer;">
+                            ➕ Add Category
+                        </button>
+                    </div>
+                    <div id="soc-bed-category-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.65rem; max-height: 300px; overflow-y: auto; padding: 0.65rem; background: var(--bg-page); border-radius: 8px; border: 1px solid var(--border);">
+                        <!-- Dynamic bed category cards rendered here -->
+                    </div>
                 </div>
             </div>
 
@@ -1182,8 +1222,8 @@
                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                             📊 Export Extracted Data (.xlsx)
                         </button>
-                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border);">
-                            📥 Download JSON
+                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35);" title="Download canonical JSON ready to upload into tariffs/<hospital_unit>/ on GitHub">
+                            📁 Download Hospital Tariff JSON
                         </button>
                         <button id="ingest-btn-copy" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border);">
                             📋 Copy Snippet
@@ -1258,9 +1298,14 @@
 
             <!-- Central Deployment History & Multi-Unit Distribution Ledger -->
             <div style="margin-top: 1rem;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
                     <h4 style="font-size: 0.88rem; font-weight: 800; color: var(--text-main); margin: 0; text-transform: uppercase; letter-spacing: 0.04em;">Central Multi-Unit Deployment &amp; Audit Log</h4>
-                    <span id="deployment-active-count-badge" style="font-size: 0.72rem; color: var(--text-muted); font-weight: 600;">0 Deployments Active</span>
+                    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <button type="button" id="btn-export-github-tariffs" onclick="window.exportPublishedTariffsForGitHub()" class="export-btn" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.4); font-size: 0.74rem; font-weight: 800; padding: 0.35rem 0.75rem; border-radius: 6px; cursor: pointer;" title="Download deployed_tariffs.js to commit into GitHub so all Apollo users see these hospital tariffs">
+                            📦 Export Tariff Pack for GitHub (deployed_tariffs.js)
+                        </button>
+                        <span id="deployment-active-count-badge" style="font-size: 0.72rem; color: var(--text-muted); font-weight: 600;">0 Deployments Active</span>
+                    </div>
                 </div>
                 <div style="max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;">
                     <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.78rem;">
@@ -4060,6 +4105,8 @@
 
 <!-- DATA SCRIPT IMPORT -->
 <script src="config.js?v=2.5.2"></script>
+<script src="unit_bed_categories.js?v=2.5.2"></script>
+<script src="deployed_tariffs.js?v=2.5.2"></script>
 <script src="tariff_data.js?v=2.5.2"></script>
 <script src="revenue_assurance_db.js?v=2.5.2"></script>
 <script src="revenue_assurance_engine.js?v=2.5.2"></script>

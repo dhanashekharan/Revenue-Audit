@@ -145,12 +145,31 @@ class TariffIntegrator:
             cursor = conn.cursor()
 
             for rec in valid_records:
-                code = str(rec.get("service_code", "")).strip()
-                name = str(rec.get("description", "")).strip()
-                rate = float(rec.get("rate", 0.0))
-                category = str(rec.get("category", "General")).strip()
-                dept = str(rec.get("department", "General")).strip()
-                alias_name = str(rec.get("alias_name", "")).strip()
+                code = str(rec.get("service_code") or rec.get("id") or rec.get("code") or "").strip()
+                name = str(rec.get("description") or rec.get("name") or "").strip()
+                raw_rate = rec.get("rate")
+                if raw_rate is None:
+                    raw_rate = rec.get("standard_rate")
+                if raw_rate is None:
+                    raw_rate = rec.get("sharing_4")
+                if raw_rate is None:
+                    raw_rate = rec.get("single")
+                if raw_rate is None:
+                    raw_rate = rec.get("icu")
+                if raw_rate is None:
+                    raw_rate = rec.get("opd_rate")
+                if raw_rate is None and isinstance(rec.get("rates"), dict):
+                    for rv in rec["rates"].values():
+                        if isinstance(rv, (int, float)) and rv >= 0:
+                            raw_rate = rv
+                            break
+                try:
+                    rate = float(raw_rate) if raw_rate is not None else 0.0
+                except (TypeError, ValueError):
+                    rate = 0.0
+                category = str(rec.get("category") or "General").strip()
+                dept = str(rec.get("department") or "General").strip()
+                alias_name = str(rec.get("alias_name") or "").strip()
 
                 rates_payload = json.dumps({
                     "unit": rec.get("unit", "Per Quantity"),
@@ -160,7 +179,15 @@ class TariffIntegrator:
                     "min_charge": rec.get("min_charge"),
                     "max_charge": rec.get("max_charge"),
                     "conditions": rec.get("conditions"),
-                    "applicable_payer": rec.get("applicable_payer")
+                    "applicable_payer": rec.get("applicable_payer"),
+                    "rates": rec.get("rates") or {},
+                    "opd_rate": rec.get("opd_rate"),
+                    "sharing_4": rec.get("sharing_4"),
+                    "sharing_2": rec.get("sharing_2"),
+                    "single": rec.get("single"),
+                    "executive": rec.get("executive"),
+                    "suite": rec.get("suite"),
+                    "icu": rec.get("icu")
                 })
 
                 # Check if record exists in tbl_soc_master for this soc_name + code
@@ -246,10 +273,12 @@ class TariffIntegrator:
             if soc_name not in existing_data:
                 existing_data[soc_name] = []
 
-            # Merge records by service_code
-            records_map = {r["service_code"]: r for r in existing_data[soc_name]}
+            # Merge records by service_code / id
+            records_map = {str(r.get("service_code") or r.get("id") or ""): r for r in existing_data[soc_name]}
             for r in records:
-                records_map[r["service_code"]] = r
+                k = str(r.get("service_code") or r.get("id") or "")
+                if k:
+                    records_map[k] = r
 
             existing_data[soc_name] = list(records_map.values())
 

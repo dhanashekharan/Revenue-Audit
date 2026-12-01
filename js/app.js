@@ -3384,26 +3384,65 @@
             }
         } catch(e) {}
 
+        let unitCode = window.ACTIVE_CUSTOM_INGESTED_UNIT || null;
+        if (!unitCode) {
+            try {
+                const raw = localStorage.getItem('brc_active_custom_ingested_meta');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.unit_code) unitCode = parsed.unit_code;
+                }
+            } catch(e) {}
+        }
+        const liveLoadedCount = (window.TARIFF_CUSTOM_INGESTED && window.TARIFF_CUSTOM_INGESTED.length > 0) ? window.TARIFF_CUSTOM_INGESTED.length : 0;
         return {
-            hasActive: Boolean(fileName || actualItemsCount > 0),
+            hasActive: liveLoadedCount > 0,
             fileName: fileName || (actualItemsCount > 0 ? 'Custom_Uploaded_Tariff.xlsx' : 'No Ingested SOC'),
             targetName: targetName || fileName || 'Custom Tariff Schedule',
             version: version || 'v2',
             effectiveDate: effDate || new Date().toISOString().split('T')[0],
-            count: actualItemsCount
+            unitCode: unitCode,
+            count: liveLoadedCount || actualItemsCount
         };
     }
 
-    function getDeployedSOCMeta(unitCode) {
-        let deployments = [];
+    function getAllMergedDeployments() {
+        const byId = new Map();
+        // 0. Load hospital-folder tariffs (tariffs/<unit_code>/*.json)
+        if (window.APOLLO_FOLDER_DEPLOYMENTS && typeof window.APOLLO_FOLDER_DEPLOYMENTS === 'object') {
+            Object.values(window.APOLLO_FOLDER_DEPLOYMENTS).forEach(dep => {
+                if (dep && dep.deployment_id) byId.set(dep.deployment_id, dep);
+            });
+        }
+        // 1. Load centrally published GitHub tariffs (deployed_tariffs.js)
+        if (window.APOLLO_PUBLISHED_TARIFFS && Array.isArray(window.APOLLO_PUBLISHED_TARIFFS.deployments)) {
+            window.APOLLO_PUBLISHED_TARIFFS.deployments.forEach(dep => {
+                if (dep && dep.deployment_id) byId.set(dep.deployment_id, dep);
+            });
+        }
+        // 2. Overlay browser local deployments
         try {
             const raw = localStorage.getItem('brc_central_deployments_v2');
-            if (raw) deployments = JSON.parse(raw);
+            if (raw) {
+                const localDeps = JSON.parse(raw);
+                if (Array.isArray(localDeps)) {
+                    localDeps.forEach(dep => {
+                        if (dep && dep.deployment_id) byId.set(dep.deployment_id, dep);
+                    });
+                }
+            }
         } catch(e) {}
-        
+        return Array.from(byId.values());
+    }
+
+    function getDeployedSOCMeta(unitCode) {
+        const deployments = getAllMergedDeployments();
         return deployments.filter(dep => {
+            if (!dep) return false;
+            if (unitCode === 'all') return true;
             if (dep.target_scope === unitCode) return true;
-            if (dep.target_units && dep.target_units.includes(unitCode)) return true;
+            if (dep.unit_code === unitCode) return true;
+            if (Array.isArray(dep.target_units) && dep.target_units.includes(unitCode)) return true;
             if (dep.target_scope === 'all') return true;
             if (dep.target_scope === 'cluster_east' && ['guwahati', 'excelcare', 'kolkata', 'bhubaneswar', 'rourkela', 'ranchi', 'shillong', 'siliguri'].includes(unitCode)) return true;
             return false;
@@ -3418,6 +3457,12 @@
 
     function updateValidationSourceOptions() {
         const bu = auditBuSelect.value;
+        if (bu && bu !== 'all' && typeof window.loadUnitTariffsFromFolder === 'function') {
+            const folderKey = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[bu]) ? UNIT_FOLDER_ALIASES[bu] : bu;
+            if (!window._loadedTariffFolders || !window._loadedTariffFolders[folderKey]) {
+                window.loadUnitTariffsFromFolder(bu);
+            }
+        }
         const type = auditSourceTypeSelect.value;
         const sourceSelect = document.getElementById('audit-source-select');
         const currentSource = sourceSelect ? sourceSelect.value : '';
@@ -3430,15 +3475,15 @@
         const deployedList = getDeployedSOCMeta(bu);
         const ingestedMeta = getActiveIngestedSOCMeta();
 
-        // Build dynamic ingested option: SOC Name · Version · Date (Count items)
-        let ingestedLabel = '';
-        if (ingestedMeta.hasActive) {
+        // Build dynamic ingested option ONLY if it belongs to this hospital unit (strict hospital isolation)
+        let ingestedOption = '';
+        const ingestedUnit = (ingestedMeta && ingestedMeta.unitCode) || window.ACTIVE_CUSTOM_INGESTED_UNIT || null;
+        const ingestedMatchesUnit = ingestedMeta.hasActive && (!ingestedUnit || ingestedUnit === 'all' || ingestedUnit === bu);
+        if (ingestedMatchesUnit) {
             const dispName = (ingestedMeta.targetName && ingestedMeta.targetName !== 'IMPORTED_SOC') ? ingestedMeta.targetName : (ingestedMeta.fileName || 'Ingested SOC');
-            ingestedLabel = formatSOCDisplayTitle(dispName, ingestedMeta.version || 'v2', ingestedMeta.effectiveDate || new Date(), ingestedMeta.count, false);
-        } else {
-            ingestedLabel = `📄 Custom Ingested SOC (Active Session)`;
+            const ingestedLabel = formatSOCDisplayTitle(dispName, ingestedMeta.version || 'v2', ingestedMeta.effectiveDate || new Date(), ingestedMeta.count, false);
+            ingestedOption = `<option value="custom_ingested">${escapeHtml(ingestedLabel)}</option>`;
         }
-        const ingestedOption = `<option value="custom_ingested">${escapeHtml(ingestedLabel)}</option>`;
 
         // Build dynamic deployed options: SOC Name · Version · Date (Count items)
         let deployedOptions = '';
@@ -3522,16 +3567,18 @@
                 `;
             }
         } else {
-            // General Apollo Unit (e.g. Bhubaneswar, Delhi, Bangalore, etc.)
+            // Isolated Regional Hospital Unit (Chennai, Hyderabad, Delhi, Bangalore, Bhubaneswar, etc.)
+            // NEVER fall back to Guwahati/Kolkata tariffs!
             let opts = '';
             if (deployedOptions) {
                 opts += deployedOptions;
             }
-            opts += `
-                ${ingestedOption}
-                <option value="apollo_corp_master">Apollo Master Corporate Schedule (2026)</option>
-                <option value="hdfc_agreed_2026">HDFC ERGO Centrally Agreed (2026)</option>
-            `;
+            if (ingestedOption) {
+                opts += ingestedOption;
+            }
+            if (!opts.trim()) {
+                opts = `<option value="no_unit_soc_uploaded" disabled selected>⚠️ No Tariff Uploaded for ${escapeHtml(unitObj.shortName || unitObj.name || bu)} — Upload via Tariff Ingester</option>`;
+            }
             sourceSelect.innerHTML = opts;
         }
         
@@ -3749,46 +3796,323 @@
         return "AC CABIN TO SUPER DELUXE AND CRITICAL CARE";
     }
 
-    // Clean room type string to match keys
+    // Normalize any bed/room label for deterministic matching
+    function normalizeBedKey(str) {
+        return String(str || '').toUpperCase().replace(/[_\-\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    // Default + customizable Hospital Bed Categories registry
+    const DEFAULT_APOLLO_BED_CATEGORIES = [
+        { key: 'opd_rate', label: 'OPD / Day Care', canonicalField: 'opd_rate', aliases: ['OPD', 'OPD RATE', 'OUTPATIENT', 'OP', 'DAYCARE', 'DAY CARE', 'OP EMERGENCY'] },
+        { key: 'gw_rate', label: 'General Ward (4-Sharing)', canonicalField: 'sharing_4', aliases: ['GW', 'GENERAL WARD', 'GENERAL', '4 SHARING', '4-SHARING', 'SHARING 4', 'STANDARD WARD', 'STANDARD', 'MULTI BED', 'ECONOMY', 'CUBICLE'] },
+        { key: 'triple_sharing_rate', label: 'Triple Sharing (3-Sharing)', canonicalField: null, aliases: ['TRIPLE SHARING', '3 SHARING', '3-SHARING', 'TRIPLE BED', '3 BEDDED', 'TRIPLE'] },
+        { key: 'semi_private_rate', label: 'Semi Private (2-Sharing)', canonicalField: 'sharing_2', aliases: ['SEMI PRIVATE', 'SEMI-PRIVATE', '2 SHARING', '2-SHARING', 'SHARING 2', 'TWIN', 'TWIN SHARING', 'DOUBLE', 'DOUBLE BED', 'DOUBLE BEDDED', 'SEMI CABIN', 'SEMI'] },
+        { key: 'private_rate', label: 'Single Private / Room', canonicalField: 'single', aliases: ['SINGLE PRIVATE', 'SINGLE ROOM', 'SINGLE', 'PRIVATE', 'PRIVATE ROOM', 'PRIVATE CABIN', 'CABIN', 'SINGLE AC', 'STANDARD SINGLE'] },
+        { key: 'executive_rate', label: 'Deluxe / Executive', canonicalField: 'executive', aliases: ['DELUXE', 'DELUXE ROOM', 'DELUXE CABIN', 'EXECUTIVE', 'EXECUTIVE ROOM', 'PRIVATE DELUXE', 'SUPER DELUXE'] },
+        { key: 'suite_rate', label: 'Suite / Platinum Suite', canonicalField: 'suite', aliases: ['SUITE', 'SUITE ROOM', 'PLATINUM SUITE', 'MAHARAJA SUITE', 'PRESIDENTIAL SUITE', 'ROYAL SUITE', 'LUXURY SUITE'] },
+        { key: 'icu_rate', label: 'ICU / Critical Care', canonicalField: 'icu', aliases: ['ICU', 'ICU WARD', 'ICU BED', 'CRITICAL CARE', 'CRITICAL CARE UNIT', 'INTENSIVE CARE', 'MICU', 'SICU', 'CTVS ICU', 'NEURO ICU', 'SURGICAL ICU', 'MEDICAL ICU', 'KTU', 'TRAUMA ICU'] },
+        { key: 'iccu_rate', label: 'ICCU / CCU', canonicalField: 'icu', aliases: ['ICCU', 'CCU', 'CORONARY CARE', 'CORONARY CARE UNIT', 'CARDIAC ICU'] },
+        { key: 'nicu_rate', label: 'NICU (Neonatal ICU)', canonicalField: 'icu', aliases: ['NICU', 'NEONATAL ICU', 'NICU WARD', 'NURSERY ICU'] },
+        { key: 'picu_rate', label: 'PICU (Pediatric ICU)', canonicalField: 'icu', aliases: ['PICU', 'PEDIATRIC ICU', 'PAEDIATRIC ICU', 'PICU WARD'] },
+        { key: 'hdu_rate', label: 'HDU / Step Down (SDU)', canonicalField: 'icu', aliases: ['HDU', 'SDU', 'STEP DOWN', 'STEP DOWN ICU', 'HIGH DEPENDENCY', 'STROKE WARD'] },
+        { key: 'isolation_rate', label: 'Isolation Room / ICU', canonicalField: null, aliases: ['ISOLATION', 'ISOLATION WARD', 'ISOLATION ROOM', 'ISOLATION ICU'] }
+    ];
+
+    window.getActiveBedCategoryUnitCode = function(explicitUnit) {
+        if (explicitUnit && explicitUnit !== 'all') return explicitUnit;
+        const ingUnit = (typeof document !== 'undefined') ? document.getElementById('soc-target-unit-select')?.value : null;
+        if (ingUnit && ingUnit !== 'all') return ingUnit;
+        const audUnit = (typeof document !== 'undefined') ? document.getElementById('audit-bu-select')?.value : null;
+        if (audUnit && audUnit !== 'all') return audUnit;
+        if (window.currentUserUnit && window.currentUserUnit !== 'all') return window.currentUserUnit;
+        return 'chennai_greams';
+    };
+
+    window.getApolloBedCategories = function(explicitUnit) {
+        const uCode = window.getActiveBedCategoryUnitCode(explicitUnit);
+        // 1. Check unit-specific custom browser config first
+        try {
+            const rawMap = localStorage.getItem('apollo_custom_bed_categories_by_unit_v1');
+            if (rawMap) {
+                const parsedMap = JSON.parse(rawMap);
+                if (parsedMap && Array.isArray(parsedMap[uCode]) && parsedMap[uCode].length > 0) {
+                    return parsedMap[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+                }
+            }
+        } catch(e) {}
+        // 2. Check published GitHub unit-specific config
+        if (window.APOLLO_PUBLISHED_TARIFFS && window.APOLLO_PUBLISHED_TARIFFS.custom_bed_categories_by_unit && Array.isArray(window.APOLLO_PUBLISHED_TARIFFS.custom_bed_categories_by_unit[uCode]) && window.APOLLO_PUBLISHED_TARIFFS.custom_bed_categories_by_unit[uCode].length > 0) {
+            return window.APOLLO_PUBLISHED_TARIFFS.custom_bed_categories_by_unit[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+        }
+        // 3. Official MedMantra Unit-Wise Bed Categories (unit_bed_categories.js)
+        if (window.APOLLO_UNIT_BED_CATEGORIES && Array.isArray(window.APOLLO_UNIT_BED_CATEGORIES[uCode]) && window.APOLLO_UNIT_BED_CATEGORIES[uCode].length > 0) {
+            return window.APOLLO_UNIT_BED_CATEGORIES[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+        }
+        return DEFAULT_APOLLO_BED_CATEGORIES.map(c => ({ ...c, aliases: [...c.aliases] }));
+    };
+
+    window.saveApolloBedCategories = function(cats, explicitUnit) {
+        const uCode = window.getActiveBedCategoryUnitCode(explicitUnit);
+        try {
+            let mapObj = {};
+            const raw = localStorage.getItem('apollo_custom_bed_categories_by_unit_v1');
+            if (raw) mapObj = JSON.parse(raw) || {};
+            mapObj[uCode] = cats;
+            localStorage.setItem('apollo_custom_bed_categories_by_unit_v1', JSON.stringify(mapObj));
+        } catch(e) {}
+    };
+
+    window.onIngesterUnitChanged = function(unitCode) {
+        if (typeof renderSOCMappingGrid === 'function') {
+            renderSOCMappingGrid(socParsedResult || {});
+        }
+        const cats = window.getApolloBedCategories(unitCode);
+        showToast(`Loaded ${cats.length} official bed categories for ${String(unitCode || '').toUpperCase()}.`, 'info');
+    };
+
+    // Build case- & prefix-tolerant lookup map for an individual hospital's SOC
+    function buildTariffIndexMap(records) {
+        const mapObj = {};
+        const secondaryNumMap = {};
+        if (!Array.isArray(records)) return mapObj;
+        records.forEach(r => {
+            if (!r) return;
+            const rawId = String(r.id || r.code || r.service_code || '').trim();
+            if (!rawId) return;
+            mapObj[rawId] = r;
+            const upperRaw = rawId.toUpperCase();
+            mapObj[upperRaw] = r;
+            const clean = rawId.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
+            if (clean) {
+                mapObj[clean] = r;
+                mapObj[clean.toUpperCase()] = r;
+                const unpad = clean.replace(/^0+/, '');
+                if (unpad) {
+                    mapObj[unpad] = r;
+                    mapObj[unpad.toUpperCase()] = r;
+                }
+                const numTail = clean.replace(/^[a-zA-Z]+-?\s*/, '').replace(/^0+/, '').trim();
+                if (numTail && numTail !== clean && !secondaryNumMap[numTail]) {
+                    secondaryNumMap[numTail] = r;
+                }
+            }
+        });
+        // Add numeric tail fallbacks only when they don't overwrite an exact code in the same SOC
+        for (const k in secondaryNumMap) {
+            if (!mapObj[k]) mapObj[k] = secondaryNumMap[k];
+        }
+        return mapObj;
+    }
+
+    function lookupTariffInMap(socMap, serviceIdRaw, serviceId, unpaddedServiceId) {
+        if (!socMap) return null;
+        const raw = String(serviceIdRaw || '').trim();
+        const rawNoHash = raw.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
+        const rawUpper = rawNoHash.toUpperCase();
+        const rawUnpad = rawUpper.replace(/^0+/, '');
+        const cleanId = String(serviceId || '').trim();
+        const unpadId = String(unpaddedServiceId || '').trim();
+        return (
+            (rawUpper && socMap[rawUpper]) ||
+            (rawNoHash && socMap[rawNoHash]) ||
+            (raw && socMap[raw]) ||
+            (raw && socMap[raw.toUpperCase()]) ||
+            (rawUnpad && socMap[rawUnpad]) ||
+            (cleanId && socMap[cleanId]) ||
+            (cleanId && socMap[cleanId.toUpperCase()]) ||
+            (unpadId && socMap[unpadId]) ||
+            null
+        );
+    }
+
+    // Universal dynamic bed & ICU rate resolver for uploaded/deployed hospital SOCs
+    function resolveDynamicSOCRate(item, isOpAudit, roomCategory, cleanedRoom) {
+        if (!item) return { rate: null, matchedBed: null };
+
+        const ratesObj = (item.rates && typeof item.rates === 'object') ? item.rates : {};
+        const normRates = {};
+        const origKeyByNorm = {};
+        for (const k in ratesObj) {
+            const v = ratesObj[k];
+            if (typeof v === 'number' && !isNaN(v) && v >= 0) {
+                const nk = normalizeBedKey(k);
+                if (nk) {
+                    normRates[nk] = v;
+                    if (!origKeyByNorm[nk]) origKeyByNorm[nk] = k;
+                }
+            }
+        }
+
+        if (isOpAudit) {
+            if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD' };
+            for (const opKey of ['OPD', 'OUTPATIENT', 'OP', 'DAYCARE', 'DAY CARE']) {
+                if (normRates[opKey] !== undefined) return { rate: normRates[opKey], matchedBed: origKeyByNorm[opKey] };
+            }
+            if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate' };
+            if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate' };
+            return { rate: null, matchedBed: null };
+        }
+
+        const rawNorm = normalizeBedKey(roomCategory);
+        const cleanNorm = normalizeBedKey(cleanedRoom);
+        const simpleNorm = normalizeBedKey(typeof toSimpleRoom === 'function' ? toSimpleRoom(cleanedRoom || roomCategory || '') : '');
+
+        // 1. Direct exact normalized key match (handles ANY custom hospital bed category!)
+        for (const candidate of [rawNorm, cleanNorm, simpleNorm]) {
+            if (candidate && normRates[candidate] !== undefined) {
+                return { rate: normRates[candidate], matchedBed: origKeyByNorm[candidate] };
+            }
+        }
+
+        // 2. Match via Configured Bed Category Aliases (handles user-added/modified categories)
+        const bedCats = (typeof window.getApolloBedCategories === 'function') ? window.getApolloBedCategories() : DEFAULT_APOLLO_BED_CATEGORIES;
+        const searchStr = rawNorm || cleanNorm || simpleNorm;
+        if (searchStr) {
+            // Find the most specific matching bed category (longest alias match wins so "SEMI PRIVATE" beats "PRIVATE" and "CTVS ICU" beats "ICU")
+            let bestCatMatch = null;
+            let bestAliasLen = 0;
+            for (const cat of bedCats) {
+                const catLabelNorm = normalizeBedKey(cat.label);
+                const allAliases = [catLabelNorm, ...(cat.aliases || []).map(a => normalizeBedKey(a))].filter(Boolean);
+                for (const alias of allAliases) {
+                    if (searchStr === alias || (alias.length >= 2 && (searchStr.includes(alias) || alias.includes(searchStr)))) {
+                        // Guard: prevent "PRIVATE" from matching "SEMI PRIVATE"
+                        if (alias === 'PRIVATE' && searchStr.includes('SEMI')) continue;
+                        if (alias === 'DELUXE' && searchStr.includes('SUPER DELUXE')) continue;
+                        if (alias.length > bestAliasLen) {
+                            // Check if this category actually has a rate stored in normRates or canonical field
+                            let resolvedVal = null;
+                            let resolvedLabel = cat.label;
+                            if (normRates[catLabelNorm] !== undefined) {
+                                resolvedVal = normRates[catLabelNorm];
+                                resolvedLabel = origKeyByNorm[catLabelNorm];
+                            } else {
+                                for (const al of allAliases) {
+                                    if (normRates[al] !== undefined) {
+                                        resolvedVal = normRates[al];
+                                        resolvedLabel = origKeyByNorm[al];
+                                        break;
+                                    }
+                                }
+                            }
+                            if (resolvedVal === null && cat.canonicalField && typeof item[cat.canonicalField] === 'number' && !isNaN(item[cat.canonicalField])) {
+                                resolvedVal = item[cat.canonicalField];
+                            }
+                            if (resolvedVal !== null) {
+                                bestAliasLen = alias.length;
+                                bestCatMatch = { rate: resolvedVal, matchedBed: resolvedLabel };
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestCatMatch) return bestCatMatch;
+        }
+
+        // 3. Direct ICU / Critical Care family priority fallback (ensures ICU ALWAYS picks ICU rate!)
+        const isICUFamily = /\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|INTENSIVE|CRITICAL\s*CARE|CORONARY|NEONATAL|PEDIATRIC\s*ICU|STEP\s*DOWN|CTVS\s*ICU|NEURO\s*ICU/i.test(searchStr);
+        if (isICUFamily) {
+            // Check any ICU-related key in normRates first
+            for (const nk in normRates) {
+                if (/\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|CRITICAL|INTENSIVE/i.test(nk)) {
+                    return { rate: normRates[nk], matchedBed: origKeyByNorm[nk] };
+                }
+            }
+            if (typeof item.icu === 'number' && !isNaN(item.icu)) {
+                return { rate: item.icu, matchedBed: 'ICU' };
+            }
+        }
+
+        // 4. Longest-key substring match across any dynamically uploaded bed column in item.rates
+        if (searchStr) {
+            let bestKey = null;
+            let bestLen = 0;
+            for (const nk in normRates) {
+                if (nk === 'PRIVATE' && searchStr.includes('SEMI')) continue;
+                if (nk.length >= 2 && (searchStr.includes(nk) || nk.includes(searchStr))) {
+                    if (nk.length > bestLen) {
+                        bestLen = nk.length;
+                        bestKey = nk;
+                    }
+                }
+            }
+            if (bestKey) {
+                return { rate: normRates[bestKey], matchedBed: origKeyByNorm[bestKey] };
+            }
+        }
+
+        // 5. Canonical ward field fallbacks
+        if (searchStr.includes('SUITE') && typeof item.suite === 'number') return { rate: item.suite, matchedBed: 'Suite' };
+        if ((searchStr.includes('EXECUTIVE') || searchStr.includes('DELUXE')) && typeof item.executive === 'number') return { rate: item.executive, matchedBed: 'Executive/Deluxe' };
+        if ((searchStr.includes('SEMI') || searchStr.includes('2 SHARING') || searchStr.includes('TWIN') || searchStr.includes('DOUBLE')) && typeof item.sharing_2 === 'number') return { rate: item.sharing_2, matchedBed: 'Semi Private' };
+        if ((searchStr.includes('SINGLE') || searchStr.includes('PRIVATE') || searchStr.includes('CABIN')) && typeof item.single === 'number') return { rate: item.single, matchedBed: 'Single Private' };
+        if ((searchStr.includes('GENERAL') || searchStr.includes('4 SHARING') || searchStr.includes('GW') || searchStr.includes('STANDARD')) && typeof item.sharing_4 === 'number') return { rate: item.sharing_4, matchedBed: 'General Ward' };
+
+        // 6. Base / Standard rate fallback (ONLY from this same item in this same hospital SOC!)
+        if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate' };
+        if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate' };
+        if (typeof item.sharing_4 === 'number' && !isNaN(item.sharing_4)) return { rate: item.sharing_4, matchedBed: 'General Ward' };
+        if (typeof item.single === 'number' && !isNaN(item.single)) return { rate: item.single, matchedBed: 'Single Private' };
+        if (typeof item.icu === 'number' && !isNaN(item.icu)) return { rate: item.icu, matchedBed: 'ICU' };
+        if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD' };
+        const firstAny = Object.keys(normRates)[0];
+        if (firstAny) return { rate: normRates[firstAny], matchedBed: origKeyByNorm[firstAny] };
+
+        return { rate: null, matchedBed: null };
+    }
+
+    // Clean room type string to match keys (Specific ICU & Room categories checked BEFORE generic WARD!)
     function cleanRoomCategory(cat) {
         if (!cat) return "STANDARD WARD";
         cat = cat.toUpperCase().trim();
-        
-        if (cat.includes("SUITE") || cat.includes("PLATINUM SUITE")) {
-            return "SUITE";
-        }
-        if (cat.includes("4 SHARING") || cat.includes("4-SHARING") || cat.includes("GENERAL WARD") || cat.includes("WARD") || cat.includes("STANDARD WARD")) {
-            return "STANDARD WARD";
-        }
-        if (cat.includes("2 SHARING") || cat.includes("2-SHARING") || cat.includes("TWIN") || cat.includes("DOUBLE BEDDED") || cat.includes("SEMI PRIVATE") || cat.includes("SEMI-PRIVATE") || cat.includes("DOUBLE BED")) {
-            return "SEMI PRIVATE";
-        }
-        if (cat.includes("DELUXE")) {
-            return "DELUXE";
-        }
-        if (cat.includes("SINGLE") || cat.includes("PRIVATE")) {
-            return "SINGLE PRIVATE";
-        }
-        if (cat.includes("EXECUTIVE")) {
-            return "EXECUTIVE";
-        }
-        if (cat.includes("CCU") || cat.includes("ICCU")) {
-            return "ICCU";
-        }
+
+        // 1. Critical Care / ICU variants FIRST (so "ICU WARD", "NICU WARD", "CRITICAL CARE WARD" never map to STANDARD WARD!)
         if (cat.includes("NICU") || cat.includes("NEONATAL ICU")) {
-            return "NEONATAL ICU";
+            return "NICU";
         }
-        if (cat.includes("PICU") || cat.includes("PEDIATRIC ICU")) {
+        if (cat.includes("PICU") || cat.includes("PEDIATRIC ICU") || cat.includes("PAEDIATRIC ICU")) {
             return "PICU";
+        }
+        if (cat.includes("ICCU") || cat.includes("CCU") || cat.includes("CORONARY CARE")) {
+            return "ICCU";
         }
         if (cat.includes("SDU") || cat.includes("HDU") || cat.includes("STEP DOWN")) {
             return "HDU";
         }
-        if (cat.includes("ICU") || cat.includes("INTENSIVE") || cat.includes("KTU")) {
+        if (cat.includes("CTVS ICU") || cat.includes("MICU") || cat.includes("SICU") || cat.includes("NEURO ICU") || cat.includes("ICU") || cat.includes("INTENSIVE") || cat.includes("CRITICAL CARE") || cat.includes("KTU")) {
             return "ICU";
+        }
+        // 2. Suites, Deluxe, Executive
+        if (cat.includes("SUITE") || cat.includes("PLATINUM SUITE")) {
+            return "SUITE";
+        }
+        if (cat.includes("EXECUTIVE")) {
+            return "EXECUTIVE";
+        }
+        if (cat.includes("DELUXE")) {
+            return "DELUXE";
+        }
+        // 3. Semi-Private & Triple Sharing BEFORE Single/Private and BEFORE generic Ward
+        if (cat.includes("TRIPLE") || cat.includes("3 SHARING") || cat.includes("3-SHARING")) {
+            return "TRIPLE SHARING";
+        }
+        if (cat.includes("2 SHARING") || cat.includes("2-SHARING") || cat.includes("TWIN") || cat.includes("DOUBLE BEDDED") || cat.includes("SEMI PRIVATE") || cat.includes("SEMI-PRIVATE") || cat.includes("DOUBLE BED") || cat.includes("SEMI CABIN")) {
+            return "SEMI PRIVATE";
+        }
+        // 4. Single / Private
+        if (cat.includes("SINGLE") || cat.includes("PRIVATE")) {
+            return "SINGLE PRIVATE";
+        }
+        // 5. Isolation & Daycare
+        if (cat.includes("ISOLATION")) {
+            return "ISOLATION";
         }
         if (cat.includes("DAYCARE") || cat.includes("DAY CARE")) {
             return "DAYCARE";
+        }
+        // 6. General / Standard Ward LAST
+        if (cat.includes("4 SHARING") || cat.includes("4-SHARING") || cat.includes("GENERAL WARD") || cat.includes("STANDARD WARD") || cat.includes("WARD")) {
+            return "STANDARD WARD";
         }
         return cat;
     }
@@ -3872,7 +4196,9 @@
             } else if (unit === 'international') {
                 return scope === 'international' || scope === 'centralised';
             }
-            return true;
+            // Strict hospital isolation: Chennai, Hyderabad, Delhi, Bangalore, Bhubaneswar, etc.
+            // MUST NEVER match agreements belonging to Guwahati or Kolkata!
+            return scope === unit;
         });
 
         let cleanCustomer = customerStr.toUpperCase().replace(/[.,()\-]/g, ' ');
@@ -5799,6 +6125,7 @@
             if (typeof TARIFF_CASH_2026 !== 'undefined' && socArray === TARIFF_CASH_2026) return mapCash2026;
             if (typeof TARIFF_EXCELCARE_2024 !== 'undefined' && socArray === TARIFF_EXCELCARE_2024) return mapExcelcare2024;
             if (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && socArray === TARIFF_EXCELCARE_GIPSA_2026) return mapExcelcareGipsa2026;
+            if (Array.isArray(socArray) && socArray.length === 0) return {};
             return map2026;
         }
         
@@ -6104,27 +6431,42 @@
                     let isHdfc = false;
                     let isKolkataHdfc = false; // true when Kolkata + HDFC ERGO → use mapKolkataHdfc
                     let targetTemplateName = "";
-                    let activeSOC = TARIFF_DATA;
-                    let activeSOCMap = map2026;
+                    const isUploadedOrDeployedSOC = (
+                        activeSourceVal.startsWith("deployed_") ||
+                        activeSourceVal === "deployed_unit_soc" ||
+                        activeSourceVal === "custom_ingested"
+                    );
+                    const isIsolatedUnit = !['international', 'excelcare', 'kolkata'].includes(activeBU);
+                    // For isolated hospital units (Chennai, Hyderabad, Delhi, Bangalore, Bhubaneswar, etc.), NEVER default to Guwahati TARIFF_DATA!
+                    let activeSOC = (isUploadedOrDeployedSOC || isIsolatedUnit) ? [] : TARIFF_DATA;
+                    let activeSOCMap = (isUploadedOrDeployedSOC || isIsolatedUnit) ? {} : map2026;
 
-                    if (mappingMethod === "single") {
+                    // If user explicitly selected an uploaded/deployed SOC, ALWAYS honor it even if mappingMethod was left on 'agreement' or 'room'!
+                    const effectiveMappingMethod = (isUploadedOrDeployedSOC && mappingMethod !== "manual") ? "single" : mappingMethod;
+
+                    if (effectiveMappingMethod === "single") {
                         if (activeSourceVal.startsWith("deployed_") || activeSourceVal === "deployed_unit_soc") {
                             const depId = activeSourceVal.startsWith("deployed_") ? activeSourceVal.replace('deployed_', '') : null;
                             if (depId && window.TARIFF_DEPLOYED_BY_ID && window.TARIFF_DEPLOYED_BY_ID[depId]) {
                                 activeSOC = window.TARIFF_DEPLOYED_BY_ID[depId];
-                                activeSOCMap = window.MAP_DEPLOYED_BY_ID[depId];
+                                activeSOCMap = window.MAP_DEPLOYED_BY_ID[depId] || buildTariffIndexMap(activeSOC);
                             } else if (window.TARIFF_DEPLOYED_BY_UNIT && window.TARIFF_DEPLOYED_BY_UNIT[activeBU]) {
                                 activeSOC = window.TARIFF_DEPLOYED_BY_UNIT[activeBU];
-                                activeSOCMap = window.MAP_DEPLOYED_BY_UNIT[activeBU];
+                                activeSOCMap = window.MAP_DEPLOYED_BY_UNIT[activeBU] || buildTariffIndexMap(activeSOC);
+                            } else if (window.TARIFF_CUSTOM_INGESTED && window.TARIFF_CUSTOM_INGESTED.length > 0 && (!window.ACTIVE_CUSTOM_INGESTED_UNIT || window.ACTIVE_CUSTOM_INGESTED_UNIT === activeBU || window.ACTIVE_CUSTOM_INGESTED_UNIT === 'all')) {
+                                activeSOC = window.TARIFF_CUSTOM_INGESTED;
+                                activeSOCMap = window.mapCustomIngested || buildTariffIndexMap(activeSOC);
                             } else {
-                                activeSOC = window.TARIFF_CUSTOM_INGESTED || TARIFF_DATA;
-                                activeSOCMap = window.mapCustomIngested || map2026;
+                                // Strict isolation: never fall back to Guwahati TARIFF_DATA!
+                                activeSOC = [];
+                                activeSOCMap = {};
                             }
-                            explanation = `Billed against Deployed Master SOC (${activeBU.toUpperCase()}).`;
+                            explanation = `Billed against Deployed Hospital SOC (${activeBU.toUpperCase()}).`;
                         } else if (activeSourceVal === "custom_ingested") {
-                            activeSOC = window.TARIFF_CUSTOM_INGESTED || [];
-                            activeSOCMap = window.mapCustomIngested || {};
-                            explanation = `Billed against Custom Ingested SOC.`;
+                            const unitOk = !window.ACTIVE_CUSTOM_INGESTED_UNIT || window.ACTIVE_CUSTOM_INGESTED_UNIT === activeBU || window.ACTIVE_CUSTOM_INGESTED_UNIT === 'all';
+                            activeSOC = unitOk ? (window.TARIFF_CUSTOM_INGESTED || []) : [];
+                            activeSOCMap = unitOk ? (window.mapCustomIngested || buildTariffIndexMap(activeSOC)) : {};
+                            explanation = `Billed against Uploaded Hospital SOC (${activeBU.toUpperCase()}).`;
                         } else if (activeSourceVal === "sockolkata") {
                             activeSOC = TARIFF_KOLKATA_SOC;
                             explanation = `Billed against SOC: ${activeSourceVal}.`;
@@ -6194,7 +6536,7 @@
                         } else {
                             explanation = `Billed against SOC: ${activeSourceVal}.`;
                         }
-                    } else if (mappingMethod === "room") {
+                    } else if (effectiveMappingMethod === "room") {
                         const mappedSource = getRoomWiseMappedTemplate(cleanedRoom, isDayCare);
                         if (mappedSource === "gipsa") {
                             isGipsa = true;
@@ -6244,7 +6586,7 @@
                             }
                             explanation = `Room-wise fallback SOC applied.`;
                         }
-                    } else if (mappingMethod === "manual") {
+                    } else if (effectiveMappingMethod === "manual") {
                         expectedTariff = manualExcelTariff;
                         appliedDiscountPercent = manualExcelDiscount !== null ? manualExcelDiscount : 0;
                         explanation = "Billed against manual rate feed.";
@@ -6287,6 +6629,17 @@
                                 isHdfc = true;
                                 targetTemplateName = getHdfcErgoTemplateName(cleanedRoom, isDayCare);
                                 explanation = `No contract matching ${customer}. Defaulting to Excelcare HDFC template: ${targetTemplateName}.`;
+                            } else if (isIsolatedUnit) {
+                                // Isolated hospital unit: use ONLY this unit's deployed SOC — NEVER Guwahati TARIFF_2024!
+                                if (window.TARIFF_DEPLOYED_BY_UNIT && window.TARIFF_DEPLOYED_BY_UNIT[activeBU]) {
+                                    activeSOC = window.TARIFF_DEPLOYED_BY_UNIT[activeBU];
+                                    activeSOCMap = window.MAP_DEPLOYED_BY_UNIT[activeBU] || buildTariffIndexMap(activeSOC);
+                                    explanation = `Using ${activeBU.toUpperCase()} Deployed Hospital SOC.`;
+                                } else {
+                                    activeSOC = [];
+                                    activeSOCMap = {};
+                                    explanation = `No tariff uploaded for ${activeBU.toUpperCase()} (cross-hospital fallback disabled).`;
+                                }
                             } else {
                                 isGipsa = false;
                                 activeSOC = TARIFF_2024;
@@ -6362,7 +6715,7 @@
                                     explanation += " Resolved 2021-22 Triage flat charge (no duration).";
                                 }
                             }
-                        } else if (serviceId === "2127" || nameUpper.includes("ROOM RENT") || nameUpper.includes("BED CHARGE") || deptLower.includes("room rent") || deptLower.includes("bed charge") || deptLower === "room" || nameUpper.includes("DELUXE CABIN") || nameUpper.includes("PRIVATE CABIN") || nameUpper.includes("SEMI CABIN") || isDayCareItem || isTriageItem) {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && (serviceId === "2127" || nameUpper.includes("ROOM RENT") || nameUpper.includes("BED CHARGE") || deptLower.includes("room rent") || deptLower.includes("bed charge") || deptLower === "room" || nameUpper.includes("DELUXE CABIN") || nameUpper.includes("PRIVATE CABIN") || nameUpper.includes("SEMI CABIN") || isDayCareItem || isTriageItem)) {
                             if (activeBU === "excelcare") {
                                 expectedTariff = lookupExcelcareRoomRent(cleanedRoom, activeSourceVal);
                                 explanation += ` Resolved Excelcare Room Rent for ${cleanedRoom}.`;
@@ -6370,7 +6723,7 @@
                                 expectedTariff = lookupActiveRoomRent(activeSourceVal, activeSOC, cleanedRoom, isGipsa, roomCategory, { agreementName: agreementName });
                                 explanation += ` Resolved Room Rent for ${cleanedRoom}.`;
                             }
-                        } else if (serviceId === "2126" || nameUpper.includes("NURSING AND ALLIED CHARGES")) {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && (serviceId === "2126" || nameUpper.includes("NURSING AND ALLIED CHARGES"))) {
                             if (activeSOC === TARIFF_EXCELCARE_2025 || activeSOC === TARIFF_EXCELCARE_CASH_2025 || activeSOC === TARIFF_EXCELCARE_2024 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) {
                                 expectedTariff = lookupExcelcareNursing(cleanedRoom, activeSourceVal);
                                 explanation += ` Resolved Excelcare Nursing for ${cleanedRoom}.`;
@@ -6379,7 +6732,7 @@
                                 expectedTariff = NURSING_CHARGES[cleanedRoom] || NURSING_CHARGES[simpleRoom];
                                 explanation += ` Resolved Nursing for ${cleanedRoom}.`;
                             }
-                        } else if ((serviceId === "1077592" || nameUpper.includes("MONITORING CHARGES")) && activeBU !== "kolkata") {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && (serviceId === "1077592" || nameUpper.includes("MONITORING CHARGES")) && activeBU !== "kolkata") {
                             const simpleRoom = toSimpleRoom(cleanedRoom);
                             expectedTariff = MONITORING_CHARGES[cleanedRoom] || MONITORING_CHARGES[simpleRoom];
                             explanation += ` Resolved Monitoring for ${cleanedRoom}.`;
@@ -6548,17 +6901,19 @@
                                     expectedTariff = match ? ((activeSOC === TARIFF_DATA) ? (isGipsa ? match.gipsa_rate : match.tpa_rate) : match.rate) : null;
                                 }
                             }
-                        } else if ((serviceId === "3044188" || serviceId === "3044189" || nameUpper.includes("IP VISIT CHARGES") || nameUpper.includes("IPD VISIT")) && activeBU !== "excelcare" && activeSOC !== TARIFF_EXCELCARE_GIPSA_2026 && activeSourceVal !== "excelcare_gipsa_2026" && activeSOC !== TARIFF_EXCELCARE_CASH_2025 && (typeof TARIFF_EXCELCARE_CASH_2026_27 === 'undefined' || activeSOC !== TARIFF_EXCELCARE_CASH_2026_27)) {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && (serviceId === "3044188" || serviceId === "3044189" || nameUpper.includes("IP VISIT CHARGES") || nameUpper.includes("IPD VISIT")) && activeBU !== "excelcare" && activeSOC !== TARIFF_EXCELCARE_GIPSA_2026 && activeSourceVal !== "excelcare_gipsa_2026" && activeSOC !== TARIFF_EXCELCARE_CASH_2025 && (typeof TARIFF_EXCELCARE_CASH_2026_27 === 'undefined' || activeSOC !== TARIFF_EXCELCARE_CASH_2026_27)) {
                             const simpleRoom = toSimpleRoom(cleanedRoom);
                             expectedTariff = VISIT_CHARGES[cleanedRoom] || VISIT_CHARGES[simpleRoom];
                             explanation += ` Resolved Visit Charge for ${cleanedRoom}.`;
                         } else {
                             // Standard SOC lookup
                             // Pass isKolkataHdfc so HDFC-tagged package entries are included
-                            const activeSOCMap = getActiveSOCMap(activeSOC, isKolkataHdfc);
-                            const match = activeSOCMap ? (activeSOCMap[serviceId] || activeSOCMap[serviceIdRaw] || (unpaddedServiceId ? activeSOCMap[unpaddedServiceId] : null)) : null;
+                            const resolvedSOCMap = (isUploadedOrDeployedSOC || isIsolatedUnit)
+                                ? ((activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
+                                : getActiveSOCMap(activeSOC, isKolkataHdfc);
+                            const match = lookupTariffInMap(resolvedSOCMap, serviceIdRaw, serviceId, unpaddedServiceId);
                             if (match) {
-                                if (activeSOCMap === mapKolkata || activeSOCMap === mapKolkataHdfc) {
+                                if (resolvedSOCMap === mapKolkata || resolvedSOCMap === mapKolkataHdfc) {
                                     let normRoom = roomCategory ? roomCategory.toUpperCase().trim() : "";
                                     if (match.rates && match.rates[normRoom] === undefined) {
                                         if (normRoom.includes("STANDARD")) normRoom = "STANDARD";
@@ -6615,31 +6970,27 @@
                                     }
                                     // ─────────────────────────────────────────────────────────────────
 
-                                } else if (activeSOCMap === mapExcelcareCash || activeSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_GIPSA_2026)) {
+                                } else if (resolvedSOCMap === mapExcelcareCash || resolvedSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_GIPSA_2026)) {
                                     expectedTariff = resolveExcelcareCashRate(match, isOpAudit, roomCategory, cleanedRoom);
                                     if (expectedTariff !== null) {
-                                        const socLabel = (activeSOCMap === mapExcelcareGipsa2026 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
+                                        const socLabel = (resolvedSOCMap === mapExcelcareGipsa2026 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
                                         explanation += isOpAudit ? ` Resolved ${socLabel} OPD rate.` : ` Resolved ${socLabel} (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
+                                    }
+                                } else if (isUploadedOrDeployedSOC || isIsolatedUnit || match.is_soc_imported || (match.rates && typeof match.rates === 'object' && Object.keys(match.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
+                                    // Dynamic multi-bed & ICU resolution (works for ALL custom & standard bed categories!)
+                                    const dynRes = resolveDynamicSOCRate(match, isOpAudit, roomCategory, cleanedRoom);
+                                    expectedTariff = dynRes.rate;
+                                    if (expectedTariff !== null) {
+                                        explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
                                     }
                                 } else {
                                     if (match.rates) {
-                                        // Dynamic room rate resolution from rates dictionary (works for custom ingested or IOCL)
-                                        const rawCat = (roomCategory || '').trim().toUpperCase();
-                                        const rawClean = (cleanedRoom || '').trim().toUpperCase();
-                                        if (rawClean && match.rates[rawClean] !== undefined) {
-                                            expectedTariff = match.rates[rawClean];
-                                            explanation += ` Resolved room-specific rate (${rawClean}).`;
-                                        } else if (rawCat && match.rates[rawCat] !== undefined) {
-                                            expectedTariff = match.rates[rawCat];
-                                            explanation += ` Resolved room-specific rate (${rawCat}).`;
+                                        const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
+                                        expectedTariff = match.rates[mappedCat];
+                                        if (expectedTariff === undefined || expectedTariff === null) {
+                                            expectedTariff = match.rate;
                                         } else {
-                                            const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
-                                            expectedTariff = match.rates[mappedCat];
-                                            if (expectedTariff === undefined || expectedTariff === null) {
-                                                expectedTariff = match.rate;
-                                            } else {
-                                                explanation += ` Resolved room-specific rate (${mappedCat}).`;
-                                            }
+                                            explanation += ` Resolved room-specific rate (${mappedCat}).`;
                                         }
                                     } else {
                                         expectedTariff = (activeSOC === TARIFF_DATA) ? (isGipsa ? match.gipsa_rate : match.tpa_rate) : match.rate;
@@ -6692,11 +7043,17 @@
 
                                 if (descMatches.length > 0) {
                                     const matchedItem = descMatches[0];
-                                    if (activeSOCMap === mapExcelcareCash || activeSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_GIPSA_2026)) {
+                                    if (resolvedSOCMap === mapExcelcareCash || resolvedSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_GIPSA_2026)) {
                                         expectedTariff = resolveExcelcareCashRate(matchedItem, isOpAudit, roomCategory, cleanedRoom);
                                         if (expectedTariff !== null) {
-                                            const socLabel = (activeSOCMap === mapExcelcareGipsa2026 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
+                                            const socLabel = (resolvedSOCMap === mapExcelcareGipsa2026 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
                                             explanation += isOpAudit ? ` Resolved ${socLabel} OPD rate.` : ` Resolved ${socLabel} (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
+                                        }
+                                    } else if (isUploadedOrDeployedSOC || isIsolatedUnit || matchedItem.is_soc_imported || (matchedItem.rates && typeof matchedItem.rates === 'object' && Object.keys(matchedItem.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
+                                        const dynRes = resolveDynamicSOCRate(matchedItem, isOpAudit, roomCategory, cleanedRoom);
+                                        expectedTariff = dynRes.rate;
+                                        if (expectedTariff !== null) {
+                                            explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
                                         }
                                     } else if (matchedItem.rates) {
                                         const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
@@ -6726,8 +7083,8 @@
                         }
                     }
 
-                    // Fallback lookup: if expectedTariff is null or not found in the Template, fetch from That Year's SOC
-                    if (expectedTariff === null && !isIgnored) {
+                    // Fallback lookup: ONLY for legacy Guwahati/Kolkata templates — NEVER fall back to another hospital's rates!
+                    if (expectedTariff === null && !isIgnored && !isUploadedOrDeployedSOC && !isIsolatedUnit) {
                         let activeYear = "2024"; // default fallback year
                         if (activeSourceVal === "2025" || activeSourceVal === "2024" || activeSourceVal === "2023" || activeSourceVal === "2021" || activeSourceVal === "soc_2023_v2" || activeSourceVal === "soc_2021_iocl" || activeSourceVal === "2025_cash" || activeSourceVal === "2026_cash") {
                             activeYear = activeSourceVal === "soc_2023_v2" ? "2023_v2" : (activeSourceVal === "soc_2021_iocl" ? "2021_iocl" : activeSourceVal);
@@ -12716,6 +13073,12 @@
                 "name": "Bhubaneswar Unit Auditor",
                 "unit": "bhubaneswar",
                 "role": "Auditor"
+            },
+            {
+                "email": "era_analyst1@apollohospitals.com",
+                "name": "Chennai Main Hospital Revenue Analyst",
+                "unit": "chennai_greams",
+                "role": "Auditor"
             }
         ],
         "group_mappings": {
@@ -14178,17 +14541,122 @@
         });
     };
 
-    window.loadDeployedTariffsFromStorage = function() {
+    // IndexedDB Full-Capacity Persistence for Uploaded & Deployed Hospital Tariffs (No 2,000-row cap, No 5MB localStorage limit!)
+    function openApolloTariffIDB() {
+        return new Promise((resolve, reject) => {
+            if (typeof indexedDB === 'undefined') { resolve(null); return; }
+            try {
+                const req = indexedDB.open('ApolloTariffStorageV2', 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains('tariffs')) {
+                        db.createObjectStore('tariffs');
+                    }
+                };
+                req.onsuccess = (e) => resolve(e.target.result);
+                req.onerror = () => resolve(null);
+            } catch(e) { resolve(null); }
+        });
+    }
+
+    async function apolloIdbSet(key, val) {
+        const db = await openApolloTariffIDB();
+        if (!db) return false;
+        return new Promise(resolve => {
+            try {
+                const tx = db.transaction('tariffs', 'readwrite');
+                tx.objectStore('tariffs').put(val, key);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            } catch(e) { resolve(false); }
+        });
+    }
+
+    async function apolloIdbGet(key) {
+        const db = await openApolloTariffIDB();
+        if (!db) return null;
+        return new Promise(resolve => {
+            try {
+                const tx = db.transaction('tariffs', 'readonly');
+                const req = tx.objectStore('tariffs').get(key);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch(e) { resolve(null); }
+        });
+    }
+
+    async function apolloIdbDelete(key) {
+        const db = await openApolloTariffIDB();
+        if (!db) return false;
+        return new Promise(resolve => {
+            try {
+                const tx = db.transaction('tariffs', 'readwrite');
+                tx.objectStore('tariffs').delete(key);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            } catch(e) { resolve(false); }
+        });
+    }
+
+    function bindDeployedRecordsToMemory(dep, depRecords) {
+        if (!dep || !Array.isArray(depRecords) || depRecords.length === 0) return;
+        window.TARIFF_DEPLOYED_BY_ID = window.TARIFF_DEPLOYED_BY_ID || {};
+        window.MAP_DEPLOYED_BY_ID = window.MAP_DEPLOYED_BY_ID || {};
         window.TARIFF_DEPLOYED_BY_UNIT = window.TARIFF_DEPLOYED_BY_UNIT || {};
         window.MAP_DEPLOYED_BY_UNIT = window.MAP_DEPLOYED_BY_UNIT || {};
 
-        let deployments = [];
-        try {
-            const raw = localStorage.getItem('brc_central_deployments_v2');
-            if (raw) deployments = JSON.parse(raw);
-        } catch(e) {}
+        const depMap = buildTariffIndexMap(depRecords);
+        if (dep.deployment_id) {
+            window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id] = depRecords;
+            window.MAP_DEPLOYED_BY_ID[dep.deployment_id] = depMap;
+        }
+        const units = Array.isArray(dep.target_units) && dep.target_units.length > 0
+            ? dep.target_units
+            : (dep.unit_code ? [dep.unit_code] : (dep.target_scope ? [dep.target_scope] : []));
+        units.forEach(uCode => {
+            if (!uCode) return;
+            window.TARIFF_DEPLOYED_BY_UNIT[uCode] = depRecords;
+            window.MAP_DEPLOYED_BY_UNIT[uCode] = depMap;
+        });
+    }
 
-        // Restore active custom ingested file metadata
+    window.loadDeployedTariffsFromStorage = function() {
+        window.TARIFF_DEPLOYED_BY_UNIT = window.TARIFF_DEPLOYED_BY_UNIT || {};
+        window.MAP_DEPLOYED_BY_UNIT = window.MAP_DEPLOYED_BY_UNIT || {};
+        window.TARIFF_DEPLOYED_BY_ID = window.TARIFF_DEPLOYED_BY_ID || {};
+        window.MAP_DEPLOYED_BY_ID = window.MAP_DEPLOYED_BY_ID || {};
+
+        const deployments = getAllMergedDeployments();
+
+        // 1. Synchronous hydration from published GitHub pack (deployed_tariffs.js) + localStorage fallback
+        deployments.forEach(dep => {
+            let depRecords = null;
+            if (window.APOLLO_PUBLISHED_TARIFFS && window.APOLLO_PUBLISHED_TARIFFS.records_by_id && window.APOLLO_PUBLISHED_TARIFFS.records_by_id[dep.deployment_id]) {
+                depRecords = window.APOLLO_PUBLISHED_TARIFFS.records_by_id[dep.deployment_id];
+            }
+            if (!depRecords) {
+                try {
+                    const cachedDep = localStorage.getItem('brc_deployed_records_' + dep.deployment_id);
+                    if (cachedDep) depRecords = JSON.parse(cachedDep);
+                } catch(e) {}
+            }
+            if (!depRecords && dep.target_scope) {
+                try {
+                    const cachedScope = localStorage.getItem('brc_deployed_unit_' + dep.target_scope);
+                    if (cachedScope) {
+                        const parsed = JSON.parse(cachedScope);
+                        if (parsed && parsed.deployment_id === dep.deployment_id && Array.isArray(parsed.records) && parsed.records.length > 0) {
+                            depRecords = parsed.records;
+                        }
+                    }
+                } catch(e) {}
+            }
+            if (depRecords && depRecords.length > 0) {
+                bindDeployedRecordsToMemory(dep, depRecords);
+            }
+        });
+
+        // Restore active custom ingested metadata
         try {
             const rawActive = localStorage.getItem('brc_active_custom_ingested_meta');
             if (rawActive) {
@@ -14196,55 +14664,202 @@
                 if (meta && meta.file_name) {
                     window.ACTIVE_CUSTOM_INGESTED_NAME = meta.file_name;
                     window.ACTIVE_CUSTOM_INGESTED_TARGET = meta.target_name || meta.file_name;
+                    window.ACTIVE_CUSTOM_INGESTED_VERSION = meta.version || 'v2';
                     window.ACTIVE_CUSTOM_INGESTED_COUNT = meta.count || 0;
+                    window.ACTIVE_CUSTOM_INGESTED_UNIT = meta.unit_code || null;
                 }
             }
         } catch(e) {}
 
-        window.TARIFF_DEPLOYED_BY_ID = window.TARIFF_DEPLOYED_BY_ID || {};
-        window.MAP_DEPLOYED_BY_ID = window.MAP_DEPLOYED_BY_ID || {};
+        // 2. Async full-dataset hydration from IndexedDB (restores 100% of records, even 15,000+ rows!)
+        (async () => {
+            let hydratedAny = false;
+            for (const dep of deployments) {
+                if (!dep || !dep.deployment_id) continue;
+                const fullRecs = await apolloIdbGet('dep_' + dep.deployment_id);
+                if (Array.isArray(fullRecs) && fullRecs.length > 0) {
+                    bindDeployedRecordsToMemory(dep, fullRecs);
+                    hydratedAny = true;
+                }
+            }
+            const customRecs = await apolloIdbGet('custom_ingested_records');
+            if (Array.isArray(customRecs) && customRecs.length > 0) {
+                window.TARIFF_CUSTOM_INGESTED = customRecs;
+                window.mapCustomIngested = buildTariffIndexMap(customRecs);
+                window.ACTIVE_CUSTOM_INGESTED_COUNT = customRecs.length;
+                hydratedAny = true;
+            }
+            if (hydratedAny) {
+                if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+                if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+            }
+        })();
 
-        deployments.forEach(dep => {
-            let depRecords = null;
-            try {
-                const cachedDep = localStorage.getItem('brc_deployed_records_' + dep.deployment_id);
-                if (cachedDep) depRecords = JSON.parse(cachedDep);
-            } catch(e) {}
+        // 3. Auto-load hospital-wise tariff JSON files from tariffs/<unit_code>/ folder
+        const initialUnit = (window.currentUserUnit && window.currentUserUnit !== 'all')
+            ? window.currentUserUnit
+            : (document.getElementById('audit-bu-select')?.value || 'chennai_greams');
+        if (initialUnit && initialUnit !== 'all') {
+            window.loadUnitTariffsFromFolder(initialUnit);
+        }
+    };
 
-            if (!depRecords && dep.target_scope) {
-                try {
-                    const cachedScope = localStorage.getItem('brc_deployed_unit_' + dep.target_scope);
-                    if (cachedScope) {
-                        const parsed = JSON.parse(cachedScope);
-                        if (parsed && parsed.records && parsed.records.length > 0) {
-                            depRecords = parsed.records;
+    // Map config.js short aliases -> canonical tariffs/ folder names
+    const UNIT_FOLDER_ALIASES = {
+        'hyd_jubilee': 'hyderabad_jubilee',
+        'blr_bannerghatta': 'bangalore_bannerghatta'
+    };
+    window._loadedTariffFolders = window._loadedTariffFolders || {};
+
+    window.loadUnitTariffsFromFolder = async function(unitCode, forceReload = false) {
+        if (!unitCode || unitCode === 'all') return [];
+        const folderCode = UNIT_FOLDER_ALIASES[unitCode] || unitCode;
+        if (!forceReload && window._loadedTariffFolders[folderCode]) {
+            return window._loadedTariffFolders[folderCode];
+        }
+
+        const fileEntries = [];
+        const seenFiles = new Set();
+
+        // Source A: Local Python server directory listing (if running run_server.py)
+        try {
+            const res = await fetch(`/api/tariffs/list?unit=${encodeURIComponent(folderCode)}&_t=${Date.now()}`, { cache: 'no-store' });
+            if (res.ok) {
+                const data = await res.json();
+                if (data && Array.isArray(data.files)) {
+                    data.files.forEach(fname => {
+                        if (fname && fname.endsWith('.json') && fname.toLowerCase() !== 'manifest.json' && !seenFiles.has(fname)) {
+                            seenFiles.add(fname);
+                            fileEntries.push({ file: fname, url: `tariffs/${folderCode}/${encodeURIComponent(fname)}` });
                         }
+                    });
+                }
+            }
+        } catch(e) {}
+
+        // Source B: Static manifest.json inside tariffs/<unit_code>/manifest.json
+        try {
+            const mRes = await fetch(`tariffs/${folderCode}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
+            if (mRes.ok) {
+                const manifest = await mRes.json();
+                const list = Array.isArray(manifest.tariffs) ? manifest.tariffs : [];
+                list.forEach(entry => {
+                    const fname = typeof entry === 'string' ? entry : (entry && entry.file);
+                    if (fname && fname.endsWith('.json') && !seenFiles.has(fname)) {
+                        seenFiles.add(fname);
+                        fileEntries.push({
+                            file: fname,
+                            name: typeof entry === 'object' ? entry.name : null,
+                            version: typeof entry === 'object' ? entry.version : null,
+                            effective_date: typeof entry === 'object' ? entry.effective_date : null,
+                            url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`
+                        });
                     }
+                });
+            }
+        } catch(e) {}
+
+        // Source C: Auto-discover ANY .json file dropped into tariffs/<unit_code>/ on GitHub (zero manual manifest editing!)
+        try {
+            const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+            const ghUrl = `https://api.github.com/repos/${ghRepo}/contents/tariffs/${encodeURIComponent(folderCode)}`;
+            const ghRes = await fetch(ghUrl, { headers: { 'Accept': 'application/vnd.github.v3+json' } });
+            if (ghRes.ok) {
+                const items = await ghRes.json();
+                if (Array.isArray(items)) {
+                    items.forEach(it => {
+                        if (it && it.type === 'file' && it.name && it.name.toLowerCase().endsWith('.json') && it.name.toLowerCase() !== 'manifest.json') {
+                            if (!seenFiles.has(it.name)) {
+                                seenFiles.add(it.name);
+                                fileEntries.push({
+                                    file: it.name,
+                                    url: `tariffs/${folderCode}/${encodeURIComponent(it.name)}`,
+                                    fallbackRawUrl: it.download_url || null
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+        } catch(e) {}
+
+        const loadedDeps = [];
+        window.APOLLO_FOLDER_DEPLOYMENTS = window.APOLLO_FOLDER_DEPLOYMENTS || {};
+
+        for (const entry of fileEntries) {
+            let payload = null;
+            try {
+                const r1 = await fetch(entry.url + '?_t=' + Date.now(), { cache: 'no-store' });
+                if (r1.ok) payload = await r1.json();
+            } catch(e) {}
+            if (!payload && entry.fallbackRawUrl) {
+                try {
+                    const r2 = await fetch(entry.fallbackRawUrl, { cache: 'no-store' });
+                    if (r2.ok) payload = await r2.json();
                 } catch(e) {}
             }
+            if (!payload) continue;
 
-            if (depRecords && depRecords.length > 0) {
-                if (dep.deployment_id) {
-                    window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id] = depRecords;
-                }
-                const depMap = {};
-                depRecords.forEach(r => {
-                    depMap[r.id] = r;
-                    const clean = String(r.id).replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
-                    if (clean) depMap[clean] = r;
-                    const unpad = clean.replace(/^0+/, '');
-                    if (unpad) depMap[unpad] = r;
-                });
-                if (dep.deployment_id) {
-                    window.MAP_DEPLOYED_BY_ID[dep.deployment_id] = depMap;
-                }
+            const rawRecs = Array.isArray(payload)
+                ? payload
+                : (Array.isArray(payload.records) ? payload.records
+                    : (Array.isArray(payload.soc_records) ? payload.soc_records : []));
+            if (!rawRecs || rawRecs.length === 0) continue;
 
-                (dep.target_units || [dep.target_scope]).forEach(uCode => {
-                    window.TARIFF_DEPLOYED_BY_UNIT[uCode] = depRecords;
-                    window.MAP_DEPLOYED_BY_UNIT[uCode] = depMap;
-                });
-            }
-        });
+            const meta = (!Array.isArray(payload) && payload.metadata) ? payload.metadata : {};
+            const socName = entry.name || meta.target_tariff_name || meta.soc_name || entry.file.replace(/\.json$/i, '').replace(/[_-]+/g, ' ');
+            const version = entry.version || meta.version || 'v1';
+            const effDate = entry.effective_date || meta.effective_date || meta.extracted_at || new Date().toISOString().split('T')[0];
+            const depId = 'FOLDER_' + folderCode.toUpperCase() + '_' + entry.file.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
+
+            const normRecs = rawRecs.map(rec => {
+                const idVal = String(rec.id || rec.code || rec.service_code || '').trim();
+                const nameVal = String(rec.name || rec.description || '').trim();
+                const ratesObj = (rec.rates && typeof rec.rates === 'object') ? rec.rates : {};
+                const firstMapRate = Object.values(ratesObj).find(v => typeof v === 'number' && !isNaN(v));
+                return {
+                    ...rec,
+                    id: idVal,
+                    code: idVal,
+                    name: nameVal,
+                    rate: rec.rate ?? rec.standard_rate ?? rec.sharing_4 ?? rec.single ?? rec.icu ?? rec.opd_rate ?? firstMapRate ?? null,
+                    standard_rate: rec.standard_rate ?? rec.rate ?? null,
+                    rates: ratesObj,
+                    unit_code: unitCode,
+                    source: socName,
+                    is_soc_imported: true
+                };
+            });
+
+            const depObj = {
+                deployment_id: depId,
+                soc_name: socName,
+                file_name: `tariffs/${folderCode}/${entry.file}`,
+                version: version,
+                effective_date: effDate,
+                unit_code: unitCode,
+                target_scope: unitCode,
+                target_scope_title: `📁 tariffs/${folderCode}/`,
+                target_units: Array.from(new Set([unitCode, folderCode])),
+                total_records: normRecs.length,
+                deployed_by: 'Hospital Tariff Folder',
+                deployed_at: effDate,
+                status: 'ACTIVE_DEPLOYED',
+                from_folder: true
+            };
+
+            bindDeployedRecordsToMemory(depObj, normRecs);
+            window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
+            loadedDeps.push(depObj);
+        }
+
+        window._loadedTariffFolders[folderCode] = loadedDeps;
+        if (loadedDeps.length > 0) {
+            if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+            if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+            console.log(`[Apollo Tariffs] Loaded ${loadedDeps.length} tariff JSON(s) from tariffs/${folderCode}/`);
+        }
+        return loadedDeps;
     };
 
     window.syncUnitDropdowns = function() {
@@ -16589,18 +17204,37 @@ Claims & Billing Assurance Desk
     }
 
     function populateDeployUnitsDropdown() {
-        const optgroup = document.getElementById('deploy-units-optgroup');
-        if (!optgroup) return;
         const units = (typeof window.getHospitalUnits === 'function') ? window.getHospitalUnits() : [];
-        optgroup.innerHTML = '';
-        units.forEach(u => {
-            if (u.code !== 'all') {
-                const opt = document.createElement('option');
-                opt.value = u.code;
-                opt.textContent = `${u.icon || '🏥'} ${u.name} (${u.code}) · ${u.hub || ''}`;
-                optgroup.appendChild(opt);
+        const optgroup = document.getElementById('deploy-units-optgroup');
+        if (optgroup) {
+            optgroup.innerHTML = '';
+            units.forEach(u => {
+                if (u.code !== 'all') {
+                    const opt = document.createElement('option');
+                    opt.value = u.code;
+                    opt.textContent = `${u.icon || '🏥'} ${u.name} (${u.code}) · ${u.hub || ''}`;
+                    optgroup.appendChild(opt);
+                }
+            });
+        }
+        const topUnitSel = document.getElementById('soc-target-unit-select');
+        if (topUnitSel && units.length > 0) {
+            const cur = topUnitSel.value;
+            topUnitSel.innerHTML = '';
+            units.forEach(u => {
+                if (u.code !== 'all') {
+                    const opt = document.createElement('option');
+                    opt.value = u.code;
+                    opt.textContent = `${u.icon || '🏥'} ${u.name}`;
+                    topUnitSel.appendChild(opt);
+                }
+            });
+            if (window.currentUserUnit && window.currentUserUnit !== 'all' && Array.from(topUnitSel.options).some(o => o.value === window.currentUserUnit)) {
+                topUnitSel.value = window.currentUserUnit;
+            } else if (cur && Array.from(topUnitSel.options).some(o => o.value === cur)) {
+                topUnitSel.value = cur;
             }
-        });
+        }
     }
 
     window.deleteCentralDeployment = function(deploymentId) {
@@ -16639,6 +17273,8 @@ Claims & Billing Assurance Desk
         }
         try {
             localStorage.removeItem('brc_deployed_unit_' + dep.target_scope);
+            localStorage.removeItem('brc_deployed_records_' + deploymentId);
+            apolloIdbDelete('dep_' + deploymentId);
         } catch(e) {}
 
         // 3. Remove from UNIFIED_TARIFFS
@@ -16661,11 +17297,14 @@ Claims & Billing Assurance Desk
         showToast(`Successfully deleted deployment "${dep.soc_name}" and unloaded tariff items!`, 'success');
     };
 
-    window.switchToAuditWorkspaceWithTariff = function(targetUnit) {
+    window.switchToAuditWorkspaceWithTariff = function(targetUnit, depId) {
         let unitToSet = targetUnit;
         if (!unitToSet) {
+            const topUnitSel = document.getElementById('soc-target-unit-select');
             const sel = document.getElementById('deploy-target-scope-select');
-            unitToSet = (sel && sel.value !== 'all' && !sel.value.startsWith('cluster_')) ? sel.value : 'bhubaneswar';
+            unitToSet = (sel && sel.value !== 'all' && !sel.value.startsWith('cluster_'))
+                ? sel.value
+                : (topUnitSel ? topUnitSel.value : (window.currentUserUnit && window.currentUserUnit !== 'all' ? window.currentUserUnit : 'chennai_greams'));
         }
 
         if (typeof switchTab === 'function') {
@@ -16680,17 +17319,29 @@ Claims & Billing Assurance Desk
             }
         }
 
+        const mapMethodSel = document.getElementById('audit-mapping-method');
+        if (mapMethodSel) {
+            mapMethodSel.value = 'single';
+            mapMethodSel.dispatchEvent(new Event('change'));
+        }
+
         const src = document.getElementById('audit-source-select');
         if (src) {
-            if (Array.from(src.options).some(o => o.value === 'deployed_unit_soc')) {
-                src.value = 'deployed_unit_soc';
-            } else if (Array.from(src.options).some(o => o.value === 'custom_ingested')) {
-                src.value = 'custom_ingested';
+            const targetOpt = depId ? `deployed_${depId}` : null;
+            if (targetOpt && Array.from(src.options).some(o => o.value === targetOpt)) {
+                src.value = targetOpt;
+            } else {
+                const firstDeployed = Array.from(src.options).find(o => o.value.startsWith('deployed_'));
+                if (firstDeployed) {
+                    src.value = firstDeployed.value;
+                } else if (Array.from(src.options).some(o => o.value === 'custom_ingested')) {
+                    src.value = 'custom_ingested';
+                }
             }
             src.dispatchEvent(new Event('change'));
         }
 
-        showToast(`Switched to Audit Workspace for ${unitToSet.toUpperCase()}. Ready to drop billing files!`, 'success');
+        showToast(`Switched to Audit Workspace for ${unitToSet.toUpperCase()} (Strict Single-Hospital SOC Mode).`, 'success');
     };
 
     window.resetSOCIngestor = function() {
@@ -16733,11 +17384,7 @@ Claims & Billing Assurance Desk
         const countBadge = document.getElementById('deployment-active-count-badge');
         if (!tbody) return;
 
-        let deployments = [];
-        try {
-            const raw = localStorage.getItem('brc_central_deployments_v2');
-            if (raw) deployments = JSON.parse(raw);
-        } catch(e) {}
+        const deployments = getAllMergedDeployments();
 
         if (!deployments || !Array.isArray(deployments) || deployments.length === 0) {
             tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">No central multi-unit deployments dispatched yet. Select target scope and deploy master SOC.</td></tr>';
@@ -16861,42 +17508,16 @@ Claims & Billing Assurance Desk
             }));
         } catch(e) {}
 
-        // Bind records into deployment-id and unit-specific in-memory maps
-        window.TARIFF_DEPLOYED_BY_ID = window.TARIFF_DEPLOYED_BY_ID || {};
-        window.MAP_DEPLOYED_BY_ID = window.MAP_DEPLOYED_BY_ID || {};
-        window.TARIFF_DEPLOYED_BY_UNIT = window.TARIFF_DEPLOYED_BY_UNIT || {};
-        window.MAP_DEPLOYED_BY_UNIT = window.MAP_DEPLOYED_BY_UNIT || {};
-
-        window.TARIFF_DEPLOYED_BY_ID[depId] = records;
-        const depMapObj = {};
-        records.forEach(r => {
-            depMapObj[r.id] = r;
-            const clean = String(r.id).replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
-            if (clean) depMapObj[clean] = r;
-            const unpad = clean.replace(/^0+/, '');
-            if (unpad) depMapObj[unpad] = r;
-        });
-        window.MAP_DEPLOYED_BY_ID[depId] = depMapObj;
-
-        resolvedUnits.forEach(uCode => {
-            window.TARIFF_DEPLOYED_BY_UNIT[uCode] = records;
-            window.MAP_DEPLOYED_BY_UNIT[uCode] = depMapObj;
-        });
-
-        // Also merge into UNIFIED_TARIFFS for Master Repository search
-        const depTariffIndex = new Map();
-        for (let i = 0; i < UNIFIED_TARIFFS.length; i++) {
-            depTariffIndex.set(String(UNIFIED_TARIFFS[i].id).trim(), i);
-        }
-        records.forEach(rec => {
-            const key = String(rec.id).trim();
-            const masterRec = {
+        // Normalize deployed records with complete bed/ICU rate dictionary & fallback
+        const normalizedDeployedRecords = records.map(rec => {
+            const firstRateInMap = (rec.rates && typeof rec.rates === 'object') ? Object.values(rec.rates).find(v => typeof v === 'number' && !isNaN(v)) : null;
+            return {
                 id: rec.id,
                 code: rec.id,
                 name: rec.name,
                 category: rec.category || 'HOSPITAL_SERVICES',
                 department: rec.department || 'GENERAL',
-                rate: rec.standard_rate ?? rec.sharing_4 ?? rec.opd_rate ?? null,
+                rate: rec.standard_rate ?? rec.sharing_4 ?? rec.single ?? rec.icu ?? rec.opd_rate ?? firstRateInMap ?? null,
                 standard_rate: rec.standard_rate ?? null,
                 opd_rate: rec.opd_rate ?? null,
                 sharing_4: rec.sharing_4 ?? null,
@@ -16906,25 +17527,23 @@ Claims & Billing Assurance Desk
                 suite: rec.suite ?? null,
                 icu: rec.icu ?? null,
                 rates: rec.rates || {},
-                has_room_rates: rec.has_room_rates || false,
+                has_room_rates: rec.has_room_rates || (rec.rates && Object.keys(rec.rates).length > 0) || false,
                 is_time_based: rec.is_time_based || false,
                 time_unit: rec.time_unit || null,
+                unit: rec.unit || 'Per Quantity',
                 target_scope: targetScope,
                 target_units: resolvedUnits,
                 source: socName,
                 is_soc_imported: true,
                 deployed_at: new Date().toISOString()
             };
-            const existingIdx = depTariffIndex.get(key);
-            if (existingIdx !== undefined) {
-                UNIFIED_TARIFFS[existingIdx] = { ...UNIFIED_TARIFFS[existingIdx], ...masterRec };
-            } else {
-                depTariffIndex.set(key, UNIFIED_TARIFFS.length);
-                UNIFIED_TARIFFS.push(masterRec);
-            }
         });
 
-        // Save deployment record to localStorage
+        // Bind 100% of records into deployment-id and unit-specific in-memory maps (case/prefix-tolerant!)
+        deployPayload.unit_code = targetScope;
+        bindDeployedRecordsToMemory(deployPayload, normalizedDeployedRecords);
+
+        // Save deployment metadata to localStorage
         let existing = [];
         try {
             const raw = localStorage.getItem('brc_central_deployments_v2');
@@ -16933,18 +17552,14 @@ Claims & Billing Assurance Desk
         existing.push(deployPayload);
         localStorage.setItem('brc_central_deployments_v2', JSON.stringify(existing));
 
-        // Save lightweight deployment cache to localStorage for offline persistence
-        try {
-            localStorage.setItem('brc_deployed_unit_' + targetScope, JSON.stringify({
-                deployment_id: depId,
-                soc_name: socName,
-                target_scope: targetScope,
-                target_units: resolvedUnits,
-                records: records.slice(0, 2000), // cache first 2,000 records
-                total_records: records.length
-            }));
-        } catch(e) {
-            console.warn("Could not cache full deployment payload to localStorage:", e);
+        // Save 100% of records to IndexedDB (unlimited capacity — NO 2,000-row cutoff!)
+        await apolloIdbSet('dep_' + depId, normalizedDeployedRecords);
+
+        // Also update localStorage backup for small schedules (< 1500 rows)
+        if (normalizedDeployedRecords.length <= 1500) {
+            try {
+                localStorage.setItem('brc_deployed_records_' + depId, JSON.stringify(normalizedDeployedRecords));
+            } catch(e) {}
         }
 
         // Synchronize all unit dropdowns so target unit(s) immediately appear
@@ -16968,15 +17583,15 @@ Claims & Billing Assurance Desk
             successCard.style.display = 'block';
         }
 
-        // Sync to server if running
+        // Sync to server if running (include records so backend persists them too)
         try {
             await fetch('/api/deploy_tariff', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(deployPayload)
+                body: JSON.stringify({ ...deployPayload, records: normalizedDeployedRecords })
             });
         } catch(e) {
-            console.log("Local offline deployment saved:", e);
+            console.log("Static/GitHub Pages mode: saved 100% of records to IndexedDB. Use Export Tariff Pack for GitHub to publish to all users.");
         }
 
         // Show feedback banner
@@ -16997,6 +17612,49 @@ Claims & Billing Assurance Desk
         renderCentralDeploymentTable();
         showToast(`Successfully deployed ${records.length.toLocaleString()} items to ${scopeTitle}!`, 'success');
     }
+
+    window.exportPublishedTariffsForGitHub = async function() {
+        const deployments = getAllMergedDeployments();
+        const recordsById = {};
+        let totalItems = 0;
+        for (const dep of deployments) {
+            if (!dep || !dep.deployment_id) continue;
+            let recs = (window.TARIFF_DEPLOYED_BY_ID && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) || null;
+            if (!recs) recs = await apolloIdbGet('dep_' + dep.deployment_id);
+            if (Array.isArray(recs) && recs.length > 0) {
+                recordsById[dep.deployment_id] = recs;
+                totalItems += recs.length;
+            }
+        }
+        let customByUnit = {};
+        try {
+            const rawU = localStorage.getItem('apollo_custom_bed_categories_by_unit_v1');
+            if (rawU) customByUnit = JSON.parse(rawU) || {};
+        } catch(e) {}
+        const pack = {
+            version: '2.5.2',
+            exported_at: new Date().toISOString(),
+            custom_bed_categories_by_unit: customByUnit,
+            deployments: deployments,
+            records_by_id: recordsById
+        };
+        const fileBody = `// =========================================================================\n` +
+            `// APOLLO REVENUE ASSURANCE & TARIFF GOVERNANCE PLATFORM (v2.5.2 ENTERPRISE)\n` +
+            `// PUBLISHED HOSPITAL-SPECIFIC TARIFF SCHEDULES & CUSTOM BED CATEGORIES\n` +
+            `// Exported: ${pack.exported_at} | Deployments: ${deployments.length} | Items: ${totalItems}\n` +
+            `// Upload this file to GitHub root alongside index.html & config.js\n` +
+            `// =========================================================================\n\n` +
+            `window.APOLLO_PUBLISHED_TARIFFS = ${JSON.stringify(pack, null, 2)};\n`;
+
+        const blob = new Blob([fileBody], { type: 'application/javascript;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'deployed_tariffs.js';
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`Exported deployed_tariffs.js (${deployments.length} schedules, ${totalItems.toLocaleString('en-IN')} items). Upload to GitHub root to publish to all users!`, 'success');
+    };
 
     window.populateDeployUnitsDropdown = populateDeployUnitsDropdown;
     window.renderCentralDeploymentTable = renderCentralDeploymentTable;
@@ -17214,44 +17872,100 @@ Claims & Billing Assurance Desk
             const opdRate = (mapping.opd_rate !== undefined && mapping.opd_rate >= 0) ? parseNumericRate(row[mapping.opd_rate]) : null;
             const ipdRate = (mapping.ipd_rate !== undefined && mapping.ipd_rate >= 0) ? parseNumericRate(row[mapping.ipd_rate]) : null;
             
-            // Extract Room Category Rates
-            const gwRate = (mapping.gw_rate !== undefined && mapping.gw_rate >= 0) ? parseNumericRate(row[mapping.gw_rate]) : null;
-            const semiRate = (mapping.semi_private_rate !== undefined && mapping.semi_private_rate >= 0) ? parseNumericRate(row[mapping.semi_private_rate]) : null;
-            const pvtRate = (mapping.private_rate !== undefined && mapping.private_rate >= 0) ? parseNumericRate(row[mapping.private_rate]) : null;
-            const execRate = (mapping.executive_rate !== undefined && mapping.executive_rate >= 0) ? parseNumericRate(row[mapping.executive_rate]) : null;
-            const suiteRate = (mapping.suite_rate !== undefined && mapping.suite_rate >= 0) ? parseNumericRate(row[mapping.suite_rate]) : null;
-            const icuRate = (mapping.icu_rate !== undefined && mapping.icu_rate >= 0) ? parseNumericRate(row[mapping.icu_rate]) : null;
-            
+            // Extract Dynamic Bed Category Rates (supports unlimited custom & standard bed/ICU categories!)
+            const activeBedCats = window.getApolloBedCategories();
+            const ratesMap = {};
+            const dynamicBedRates = {};
+            let gwRate = (mapping.gw_rate !== undefined && mapping.gw_rate >= 0) ? parseNumericRate(row[mapping.gw_rate]) : null;
+            let semiRate = (mapping.semi_private_rate !== undefined && mapping.semi_private_rate >= 0) ? parseNumericRate(row[mapping.semi_private_rate]) : null;
+            let pvtRate = (mapping.private_rate !== undefined && mapping.private_rate >= 0) ? parseNumericRate(row[mapping.private_rate]) : null;
+            let execRate = (mapping.executive_rate !== undefined && mapping.executive_rate >= 0) ? parseNumericRate(row[mapping.executive_rate]) : null;
+            let suiteRate = (mapping.suite_rate !== undefined && mapping.suite_rate >= 0) ? parseNumericRate(row[mapping.suite_rate]) : null;
+            let icuRate = (mapping.icu_rate !== undefined && mapping.icu_rate >= 0) ? parseNumericRate(row[mapping.icu_rate]) : null;
+            let dynamicOpdRate = opdRate;
+
+            const allBedValues = [];
+            activeBedCats.forEach(catDef => {
+                const colIdx = mapping[catDef.key];
+                if (colIdx !== undefined && colIdx >= 0) {
+                    const val = parseNumericRate(row[colIdx]);
+                    if (val !== null && !isNaN(val)) {
+                        const cleanLabel = normalizeBedKey(catDef.label);
+                        dynamicBedRates[catDef.label] = val;
+                        ratesMap[catDef.label.toUpperCase()] = val;
+                        if (cleanLabel) ratesMap[cleanLabel] = val;
+                        // Also store exact original Excel header name so bills matching Excel header hit instantly!
+                        const origHdr = normalizeBedKey(headerRow[colIdx]);
+                        if (origHdr) ratesMap[origHdr] = val;
+                        // Store every configured alias
+                        (catDef.aliases || []).forEach(al => {
+                            const nal = normalizeBedKey(al);
+                            if (nal && ratesMap[nal] === undefined) ratesMap[nal] = val;
+                        });
+                        allBedValues.push(val);
+
+                        // Sync canonical fields
+                        if (catDef.key === 'opd_rate' || catDef.canonicalField === 'opd_rate') { if (dynamicOpdRate === null) dynamicOpdRate = val; }
+                        else if (catDef.key === 'gw_rate' || catDef.canonicalField === 'sharing_4') { if (gwRate === null) gwRate = val; }
+                        else if (catDef.key === 'semi_private_rate' || catDef.canonicalField === 'sharing_2') { if (semiRate === null) semiRate = val; }
+                        else if (catDef.key === 'private_rate' || catDef.canonicalField === 'single') { if (pvtRate === null) pvtRate = val; }
+                        else if (catDef.key === 'executive_rate' || catDef.canonicalField === 'executive') { if (execRate === null) execRate = val; }
+                        else if (catDef.key === 'suite_rate' || catDef.canonicalField === 'suite') { if (suiteRate === null) suiteRate = val; }
+                        else if (catDef.key === 'icu_rate' || catDef.canonicalField === 'icu') { if (icuRate === null) icuRate = val; }
+                    }
+                }
+            });
+
+            // Also capture any custom bed keys present in mapping (e.g. bed_custom_*)
+            for (const mKey in mapping) {
+                if (mKey.startsWith('bed_') && mapping[mKey] >= 0) {
+                    const colIdx = mapping[mKey];
+                    const val = parseNumericRate(row[colIdx]);
+                    if (val !== null && !isNaN(val)) {
+                        const hdrName = String(headerRow[colIdx] || mKey.replace(/^bed_/, '')).trim();
+                        const normHdr = normalizeBedKey(hdrName);
+                        if (hdrName && dynamicBedRates[hdrName] === undefined) {
+                            dynamicBedRates[hdrName] = val;
+                        }
+                        if (normHdr) ratesMap[normHdr] = val;
+                        allBedValues.push(val);
+                        if (icuRate === null && /ICU|CRITICAL|INTENSIVE|ICCU|CCU|HDU|NICU|PICU/i.test(normHdr)) {
+                            icuRate = val;
+                        }
+                    }
+                }
+            }
+
             // Extract Time & Validity metadata
             const unitVal = (mapping.unit !== undefined && mapping.unit >= 0) ? cleanString(row[mapping.unit]) : '';
             const effFromVal = (mapping.effective_from !== undefined && mapping.effective_from >= 0) ? cleanString(row[mapping.effective_from]) : '';
             const effToVal = (mapping.effective_to !== undefined && mapping.effective_to >= 0) ? cleanString(row[mapping.effective_to]) : '';
 
-            // Construct rich room rates lookup dictionary
-            const ratesMap = {};
-            const hasRoomRates = (gwRate !== null || semiRate !== null || pvtRate !== null || execRate !== null || suiteRate !== null || icuRate !== null);
+            // Ensure canonical aliases exist in ratesMap when populated
+            const hasRoomRates = (allBedValues.length > 0 || gwRate !== null || semiRate !== null || pvtRate !== null || execRate !== null || suiteRate !== null || icuRate !== null);
             if (hasRoomRates) {
-                if (opdRate !== null) { ratesMap["OPD"] = opdRate; ratesMap["DAYCARE"] = opdRate; ratesMap["DAY CARE"] = opdRate; }
+                if (dynamicOpdRate !== null) {
+                    if (ratesMap["OPD"] === undefined) ratesMap["OPD"] = dynamicOpdRate;
+                    if (ratesMap["DAYCARE"] === undefined) ratesMap["DAYCARE"] = dynamicOpdRate;
+                    if (ratesMap["DAY CARE"] === undefined) ratesMap["DAY CARE"] = dynamicOpdRate;
+                }
                 if (gwRate !== null) {
-                    ratesMap["GW"] = gwRate; ratesMap["4 SHARING"] = gwRate; ratesMap["4-SHARING"] = gwRate;
-                    ratesMap["GENERAL WARD"] = gwRate; ratesMap["STANDARD WARD"] = gwRate; ratesMap["STANDARD"] = gwRate;
+                    ["GW", "4 SHARING", "4-SHARING", "GENERAL WARD", "STANDARD WARD", "STANDARD"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = gwRate; });
                 }
                 if (semiRate !== null) {
-                    ratesMap["SEMI PRIVATE"] = semiRate; ratesMap["2 SHARING"] = semiRate; ratesMap["2-SHARING"] = semiRate;
-                    ratesMap["TWIN"] = semiRate; ratesMap["DOUBLE"] = semiRate;
+                    ["SEMI PRIVATE", "2 SHARING", "2-SHARING", "TWIN", "DOUBLE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = semiRate; });
                 }
                 if (pvtRate !== null) {
-                    ratesMap["PRIVATE"] = pvtRate; ratesMap["SINGLE ROOM"] = pvtRate; ratesMap["SINGLE PRIVATE"] = pvtRate; ratesMap["SINGLE"] = pvtRate;
+                    ["PRIVATE", "SINGLE ROOM", "SINGLE PRIVATE", "SINGLE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = pvtRate; });
                 }
                 if (execRate !== null) {
-                    ratesMap["EXECUTIVE"] = execRate; ratesMap["EXECUTIVE ROOM"] = execRate; ratesMap["DELUXE"] = execRate;
+                    ["EXECUTIVE", "EXECUTIVE ROOM", "DELUXE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = execRate; });
                 }
                 if (suiteRate !== null) {
-                    ratesMap["SUITE"] = suiteRate; ratesMap["SUITE ROOM"] = suiteRate;
+                    ["SUITE", "SUITE ROOM"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = suiteRate; });
                 }
                 if (icuRate !== null) {
-                    ratesMap["ICU"] = icuRate; ratesMap["ICCU"] = icuRate; ratesMap["CCU"] = icuRate; ratesMap["HDU"] = icuRate;
-                    ratesMap["NICU"] = icuRate; ratesMap["PICU"] = icuRate; ratesMap["KTU"] = icuRate; ratesMap["SDU"] = icuRate;
+                    ["ICU", "ICU WARD", "CRITICAL CARE", "INTENSIVE CARE", "ICCU", "CCU", "HDU", "NICU", "NEONATAL ICU", "PICU", "PEDIATRIC ICU", "KTU", "SDU"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = icuRate; });
                 }
             }
 
@@ -17264,7 +17978,7 @@ Claims & Billing Assurance Desk
             const isTimeBased = isPerHour || isPerDay || isPerMin || isSlab;
             const timeUnit = isPerHour ? 'hour' : (isPerDay ? 'day' : (isPerMin ? 'min' : (isSlab ? 'slab' : null)));
 
-            const providedRates = [stdRate, opdRate, ipdRate, gwRate, semiRate, pvtRate, execRate, suiteRate, icuRate].filter(r => r !== null && !isNaN(r));
+            const providedRates = [stdRate, dynamicOpdRate, ipdRate, gwRate, semiRate, pvtRate, execRate, suiteRate, icuRate, ...allBedValues].filter(r => r !== null && !isNaN(r));
             const hasAnyRate = providedRates.length > 0;
             const hasNegativeRate = providedRates.some(r => r < 0);
             const allZeroRates = hasAnyRate && providedRates.every(r => r === 0);
@@ -17294,7 +18008,7 @@ Claims & Billing Assurance Desk
                 category: cat,
                 department: dept,
                 standard_rate: stdRate,
-                opd_rate: opdRate,
+                opd_rate: dynamicOpdRate,
                 ipd_rate: ipdRate,
                 sharing_4: gwRate,
                 sharing_2: semiRate,
@@ -17303,6 +18017,7 @@ Claims & Billing Assurance Desk
                 suite: suiteRate,
                 icu: icuRate,
                 rates: ratesMap,
+                bed_rates: dynamicBedRates,
                 has_room_rates: hasRoomRates,
                 currency: currency,
                 unit: unitVal || unit,
@@ -17745,38 +18460,95 @@ Claims & Billing Assurance Desk
             }
         }
 
-        // 5. Find Room Category Rates (GW, Semi-Private, Private, Executive, Suite, ICU)
-        for (const alias of gwRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || (h.includes(alias) && !h.includes('discount') && !h.includes('%') && !h.includes('diff') && !h.includes('semi')));
-            if (found !== -1) { mapping.gw_rate = found; break; }
-        }
-        for (const alias of semiRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || (h.includes(alias) && !h.includes('discount') && !h.includes('%') && !h.includes('diff')));
-            if (found !== -1) { mapping.semi_private_rate = found; break; }
-        }
-        for (const alias of pvtRateAliases) {
-            const found = lowerHeaders.findIndex(h => (h === alias || (h.includes(alias) && !h.includes('semi') && !h.includes('discount') && !h.includes('%') && !h.includes('diff'))));
-            if (found !== -1) { mapping.private_rate = found; break; }
-        }
-        for (const alias of execRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || (h.includes(alias) && !h.includes('discount') && !h.includes('%') && !h.includes('diff')));
-            if (found !== -1) { mapping.executive_rate = found; break; }
-        }
-        for (const alias of suiteRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || (h.includes(alias) && !h.includes('discount') && !h.includes('%') && !h.includes('diff')));
-            if (found !== -1) { mapping.suite_rate = found; break; }
-        }
-        for (const alias of icuRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || (h.includes(alias) && !h.includes('discount') && !h.includes('%') && !h.includes('diff')));
-            if (found !== -1) { mapping.icu_rate = found; break; }
+        // 5. Dynamic Bed Category Matching (Priority order: Specific ICU/NICU/PICU/ICCU/HDU/Suite/Semi FIRST so generic General/Private never steals ICU!)
+        const configuredBedCats = window.getApolloBedCategories();
+        const usedCols = new Set([mapping.id, mapping.name, mapping.department, mapping.category].filter(x => x !== undefined && x >= 0));
+        if (mapping.opd_rate >= 0) usedCols.add(mapping.opd_rate);
+        if (mapping.ipd_rate >= 0) usedCols.add(mapping.ipd_rate);
+
+        // Sort categories so specific multi-word & ICU variants match first, generic GW/Private last
+        const priorityCats = [...configuredBedCats].sort((a, b) => {
+            const scoreP = (c) => {
+                const k = (c.key || '').toLowerCase();
+                if (k === 'nicu_rate' || k === 'picu_rate' || k === 'iccu_rate' || k === 'hdu_rate' || k === 'isolation_rate') return 100;
+                if (k === 'icu_rate') return 90;
+                if (k === 'suite_rate' || k === 'triple_sharing_rate') return 80;
+                if (k === 'semi_private_rate' || k === 'executive_rate') return 70;
+                if (k === 'opd_rate') return 60;
+                if (k === 'private_rate') return 40;
+                if (k === 'gw_rate') return 30;
+                return 85; // User-added custom bed categories get high priority!
+            };
+            return scoreP(b) - scoreP(a);
+        });
+
+        const isExcludedHeader = (h) => rateExclusions.some(ex => h.includes(ex));
+
+        priorityCats.forEach(cat => {
+            if (cat.key === 'opd_rate' && mapping.opd_rate >= 0) return;
+            mapping[cat.key] = -1;
+            const rawAliases = [cat.label, ...(cat.aliases || [])]
+                .map(a => String(a || '').toLowerCase().trim())
+                .filter(Boolean);
+
+            // Pass A: Exact normalized match in natural priority order (so 'ICU' matches column 'ICU' before 'CTVS ICU'!)
+            for (const alias of rawAliases) {
+                const normAl = alias.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+                const found = lowerHeaders.findIndex((h, idx) => {
+                    if (usedCols.has(idx) || isExcludedHeader(h)) return false;
+                    const nh = h.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+                    return nh === normAl;
+                });
+                if (found !== -1) {
+                    mapping[cat.key] = found;
+                    usedCols.add(found);
+                    return;
+                }
+            }
+            // Pass B: Substring match longest-first with collision guards (never let GW/Private steal ICU or Semi-Private!)
+            const aliases = [...rawAliases].sort((a, b) => b.length - a.length);
+            for (const alias of aliases) {
+                if (alias.length < 2) continue;
+                const found = lowerHeaders.findIndex((h, idx) => {
+                    if (usedCols.has(idx) || isExcludedHeader(h)) return false;
+                    if (!h.includes(alias)) return false;
+                    if (cat.key === 'gw_rate' && (h.includes('icu') || h.includes('semi') || h.includes('private') || h.includes('deluxe') || h.includes('suite'))) return false;
+                    if (cat.key === 'private_rate' && (h.includes('semi') || h.includes('icu') || h.includes('deluxe'))) return false;
+                    if (cat.key === 'icu_rate' && (h.includes('nicu') || h.includes('picu') || h.includes('iccu') || h.includes('hdu'))) return false;
+                    return true;
+                });
+                if (found !== -1) {
+                    mapping[cat.key] = found;
+                    usedCols.add(found);
+                    return;
+                }
+            }
+        });
+
+        // 5b. Auto-discover ANY additional hospital bed/ward numeric rate columns in the Excel file!
+        const bedColHintRegex = /\b(ward|room|bed|cabin|icu|iccu|ccu|micu|sicu|nicu|picu|hdu|sdu|ctvs|neuro|suite|deluxe|semi|single|private|twin|triple|sharing|economy|isolation|day\s*care|daycare|opd|emergency|triage|recovery|burn|transplant|bmt|executive|platinum|maharaja|general|multi)\b/i;
+        for (let i = 0; i < lowerHeaders.length; i++) {
+            if (usedCols.has(i) || isExcludedHeader(lowerHeaders[i])) continue;
+            const rawHdr = String(headers[i] || '').trim();
+            if (!rawHdr) continue;
+            if (bedColHintRegex.test(rawHdr)) {
+                // Verify column actually has numeric prices in sampleRows
+                let numCnt = 0;
+                const sampLen = Math.min(sampleRows.length, 40);
+                for (let r = 0; r < sampLen; r++) {
+                    const nv = parseNumericRate(sampleRows[r]?.[i]);
+                    if (nv !== null && nv > 0) numCnt++;
+                }
+                if (numCnt > 0 || sampLen === 0) {
+                    const dynKey = 'bed_' + rawHdr.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+                    mapping[dynKey] = i;
+                    usedCols.add(i);
+                }
+            }
         }
 
-        // 6. Find Best Base/Standard Rate Column (excluding columns already matched as specific ward/OPD rates)
-        const claimedRateCols = new Set(
-            [mapping.opd_rate, mapping.ipd_rate, mapping.gw_rate, mapping.semi_private_rate,
-             mapping.private_rate, mapping.executive_rate, mapping.suite_rate, mapping.icu_rate]
-            .filter(idx => idx !== undefined && idx >= 0)
-        );
+        // 6. Find Best Base/Standard Rate Column (excluding columns already matched as specific ward/OPD/bed rates)
+        const claimedRateCols = new Set(usedCols);
         let bestRateScore = -50;
         let bestRateCol = -1;
         for (let i = 0; i < lowerHeaders.length; i++) {
@@ -17920,28 +18692,43 @@ Claims & Billing Assurance Desk
         if (!grid) return;
         grid.innerHTML = '';
 
-        const standardFields = [
+        const coreFields = [
             { key: 'id', label: 'Item Code / Service ID *' },
             { key: 'name', label: 'Service Description *' },
             { key: 'department', label: 'Department / Specialty' },
             { key: 'category', label: 'Category / Service Type' },
-            { key: 'standard_rate', label: 'Base / Standard Rate (₹) *' },
-            { key: 'opd_rate', label: 'OPD / Day Care Rate (₹)' },
-            { key: 'gw_rate', label: 'General Ward / 4 Sharing Rate (₹)' },
-            { key: 'semi_private_rate', label: 'Semi Private / 2 Sharing Rate (₹)' },
-            { key: 'private_rate', label: 'Single Private / Cabin Rate (₹)' },
-            { key: 'executive_rate', label: 'Executive Room Rate (₹)' },
-            { key: 'suite_rate', label: 'Suite Room Rate (₹)' },
-            { key: 'icu_rate', label: 'ICU / Critical Care Rate (₹)' },
+            { key: 'standard_rate', label: 'Base / Standard Rate (₹)' },
             { key: 'unit', label: 'Billing Unit / UOM (e.g. /hr, /day)' },
             { key: 'effective_from', label: 'Effective From (Date)' },
             { key: 'effective_to', label: 'Effective To (Date)' }
         ];
 
-        const headers = result.raw_headers || socDetectedColumns || [];
-        const currentMapping = result.mapping || socActiveMappings || {};
+        const headers = (result && result.raw_headers) || socDetectedColumns || [];
+        const currentMapping = (result && result.mapping) || socActiveMappings || {};
 
-        standardFields.forEach(field => {
+        const buildColSelect = (fieldKey, selectedIdx) => {
+            const select = document.createElement('select');
+            select.className = 'form-control';
+            select.style.fontSize = '0.75rem';
+            select.style.padding = '0.3rem 0.5rem';
+            select.setAttribute('data-target-field', fieldKey);
+
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '-1';
+            noneOpt.textContent = '-- Unmapped (None) --';
+            select.appendChild(noneOpt);
+
+            headers.forEach((h, idx) => {
+                const opt = document.createElement('option');
+                opt.value = String(idx);
+                opt.textContent = `Col ${idx + 1}: ${h}`;
+                if (selectedIdx === idx) opt.selected = true;
+                select.appendChild(opt);
+            });
+            return select;
+        };
+
+        coreFields.forEach(field => {
             const group = document.createElement('div');
             group.style.display = 'flex';
             group.style.flexDirection = 'column';
@@ -17953,44 +18740,159 @@ Claims & Billing Assurance Desk
             label.style.color = 'var(--text-muted)';
             label.textContent = field.label;
 
-            const select = document.createElement('select');
-            select.className = 'form-control';
-            select.style.fontSize = '0.75rem';
-            select.style.padding = '0.3rem 0.5rem';
-            select.setAttribute('data-target-field', field.key);
-
-            const noneOpt = document.createElement('option');
-            noneOpt.value = '-1';
-            noneOpt.textContent = '-- Unmapped (None) --';
-            select.appendChild(noneOpt);
-
-            headers.forEach((h, idx) => {
-                const opt = document.createElement('option');
-                opt.value = String(idx);
-                opt.textContent = `Col ${idx + 1}: ${h}`;
-                if (currentMapping[field.key] === idx) {
-                    opt.selected = true;
-                }
-                select.appendChild(opt);
-            });
-
             group.appendChild(label);
-            group.appendChild(select);
+            group.appendChild(buildColSelect(field.key, currentMapping[field.key]));
             grid.appendChild(group);
+        });
+
+        // Render Dynamic Bed / Ward Categories Grid
+        const bedGrid = document.getElementById('soc-bed-category-grid');
+        if (!bedGrid) return;
+        bedGrid.innerHTML = '';
+
+        const bedCats = window.getApolloBedCategories();
+        // Auto-include any dynamically discovered bed_* columns from Excel
+        const existingKeys = new Set(bedCats.map(c => c.key));
+        let addedDiscovered = false;
+        for (const mKey in currentMapping) {
+            if (mKey.startsWith('bed_') && !existingKeys.has(mKey) && currentMapping[mKey] >= 0) {
+                const hdrLabel = String(headers[currentMapping[mKey]] || mKey.replace(/^bed_/, '')).trim();
+                bedCats.push({
+                    key: mKey,
+                    label: hdrLabel,
+                    canonicalField: /ICU|CRITICAL|INTENSIVE|ICCU|CCU|HDU|NICU|PICU/i.test(hdrLabel) ? 'icu' : null,
+                    aliases: [hdrLabel.toUpperCase()]
+                });
+                existingKeys.add(mKey);
+                addedDiscovered = true;
+            }
+        }
+        if (addedDiscovered) window.saveApolloBedCategories(bedCats);
+
+        bedCats.forEach((cat, idx) => {
+            const card = document.createElement('div');
+            const isMapped = currentMapping[cat.key] !== undefined && currentMapping[cat.key] >= 0;
+            card.style.cssText = `background: var(--bg-card); border: 1px solid ${isMapped ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)'}; border-radius: 8px; padding: 0.55rem 0.65rem; display: flex; flex-direction: column; gap: 0.35rem;`;
+
+            const topRow = document.createElement('div');
+            topRow.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;';
+
+            const titleWrap = document.createElement('div');
+            titleWrap.style.cssText = 'display: flex; align-items: center; gap: 0.35rem; overflow: hidden;';
+            titleWrap.innerHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: ${isMapped ? '#10b981' : 'var(--text-main)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(cat.label)}">${isMapped ? '✓ ' : ''}${escapeHtml(cat.label)}</span>`;
+
+            const btnRow = document.createElement('div');
+            btnRow.style.cssText = 'display: flex; gap: 0.25rem; flex-shrink: 0;';
+            btnRow.innerHTML = `
+                <button type="button" onclick="window.editBedCategory(${idx})" style="background: rgba(99,102,241,0.14); color: #818cf8; border: 1px solid rgba(99,102,241,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Rename or edit bill aliases">✏️</button>
+                <button type="button" onclick="window.deleteBedCategory(${idx})" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Remove bed category">🗑️</button>
+            `;
+
+            topRow.appendChild(titleWrap);
+            topRow.appendChild(btnRow);
+
+            const aliasDiv = document.createElement('div');
+            aliasDiv.style.cssText = 'font-size: 0.65rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
+            aliasDiv.title = (cat.aliases || []).join(', ');
+            aliasDiv.textContent = 'Matches: ' + ((cat.aliases || []).slice(0, 4).join(', ') || cat.label);
+
+            card.appendChild(topRow);
+            card.appendChild(buildColSelect(cat.key, currentMapping[cat.key]));
+            card.appendChild(aliasDiv);
+            bedGrid.appendChild(card);
         });
     }
 
+    window.addCustomBedCategoryFromBar = function() {
+        const nameInput = document.getElementById('new-bed-cat-name');
+        const aliasInput = document.getElementById('new-bed-cat-aliases');
+        const rawName = (nameInput ? nameInput.value : '').trim();
+        if (!rawName) {
+            showToast('Please enter a Bed Category Name (e.g. CTVS ICU, Triple Sharing, Isolation).', 'warning');
+            return;
+        }
+        const rawAliases = (aliasInput ? aliasInput.value : '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+        const key = 'bed_' + rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_' + Date.now().toString().slice(-3);
+        const cats = window.getApolloBedCategories();
+        const isIcuLike = /ICU|CRITICAL|INTENSIVE|ICCU|CCU|HDU|NICU|PICU/i.test(rawName);
+        cats.push({
+            key: key,
+            label: rawName,
+            canonicalField: isIcuLike ? 'icu' : null,
+            aliases: Array.from(new Set([rawName.toUpperCase(), ...rawAliases]))
+        });
+        window.saveApolloBedCategories(cats);
+        if (nameInput) nameInput.value = '';
+        if (aliasInput) aliasInput.value = '';
+        renderSOCMappingGrid(socParsedResult || {});
+        showToast(`Added bed category "${rawName}". Map its Excel column and click "Re-Apply Mappings".`, 'success');
+    };
+
+    window.promptAddBedCategory = function() {
+        const card = document.getElementById('soc-column-mapping-card');
+        if (card) card.style.display = 'block';
+        const inp = document.getElementById('new-bed-cat-name');
+        if (inp) { inp.focus(); inp.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    };
+
+    window.editBedCategory = function(idx) {
+        const cats = window.getApolloBedCategories();
+        const cat = cats[idx];
+        if (!cat) return;
+        const newLabel = prompt('Edit Bed Category Name:', cat.label);
+        if (newLabel === null || !newLabel.trim()) return;
+        const newAliasesStr = prompt('Edit Bill Matching Aliases (comma-separated):', (cat.aliases || []).join(', '));
+        if (newAliasesStr === null) return;
+        cat.label = newLabel.trim();
+        cat.aliases = Array.from(new Set([cat.label.toUpperCase(), ...newAliasesStr.split(',').map(s => s.trim().toUpperCase()).filter(Boolean)]));
+        window.saveApolloBedCategories(cats);
+        renderSOCMappingGrid(socParsedResult || {});
+        showToast(`Updated bed category "${cat.label}". Click "Re-Apply Mappings" to refresh extracted rates.`, 'info');
+    };
+
+    window.deleteBedCategory = function(idx) {
+        const cats = window.getApolloBedCategories();
+        const cat = cats[idx];
+        if (!cat) return;
+        if (!confirm(`Remove bed category "${cat.label}" from the mapper?`)) return;
+        cats.splice(idx, 1);
+        window.saveApolloBedCategories(cats);
+        renderSOCMappingGrid(socParsedResult || {});
+        showToast(`Removed bed category "${cat.label}".`, 'info');
+    };
+
+    window.resetDefaultBedCategories = function() {
+        const uCode = window.getActiveBedCategoryUnitCode();
+        if (!confirm(`Reset Bed Categories for ${uCode.toUpperCase()} back to official Apollo MedMantra Unit Master?`)) return;
+        try {
+            const raw = localStorage.getItem('apollo_custom_bed_categories_by_unit_v1');
+            if (raw) {
+                const mapObj = JSON.parse(raw) || {};
+                delete mapObj[uCode];
+                localStorage.setItem('apollo_custom_bed_categories_by_unit_v1', JSON.stringify(mapObj));
+            }
+        } catch(e) {}
+        renderSOCMappingGrid(socParsedResult || {});
+        showToast(`Restored official MedMantra bed categories for ${uCode.toUpperCase()}.`, 'info');
+    };
+
     function reapplyCustomMappings() {
         if (!socParsedResult) return;
-        const grid = document.getElementById('soc-mapping-grid');
-        if (!grid) return;
+        const coreGrid = document.getElementById('soc-mapping-grid');
+        const bedGrid = document.getElementById('soc-bed-category-grid');
+        if (!coreGrid) return;
 
-        const selects = grid.querySelectorAll('select[data-target-field]');
         const newMapping = {};
-        selects.forEach(sel => {
+        coreGrid.querySelectorAll('select[data-target-field]').forEach(sel => {
             const field = sel.getAttribute('data-target-field');
             newMapping[field] = parseInt(sel.value, 10);
         });
+        if (bedGrid) {
+            bedGrid.querySelectorAll('select[data-target-field]').forEach(sel => {
+                const field = sel.getAttribute('data-target-field');
+                newMapping[field] = parseInt(sel.value, 10);
+            });
+        }
 
         socActiveMappings = newMapping;
 
@@ -18005,7 +18907,7 @@ Claims & Billing Assurance Desk
             reprocessed.mapping = newMapping;
             socParsedResult = reprocessed;
             displaySOCResults(reprocessed);
-            showToast('Re-applied custom column mappings successfully!', 'info');
+            showToast('Re-applied custom column & bed category mappings successfully!', 'success');
         }
     }
 
@@ -18129,20 +19031,30 @@ Claims & Billing Assurance Desk
                     ? `<span style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${(rec.validation_warnings || []).join('; ')}">WARN ⚠️</span>`
                     : `<span style="background: rgba(239, 68, 68, 0.15); color: #ef4444; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${(rec.validation_errors || []).join('; ')}">ERROR ❌</span>`);
 
-            const wardTiers = [
-                { label: 'Base / Std Rate', val: rec.standard_rate },
-                { label: 'OPD / Daycare', val: rec.opd_rate },
-                { label: 'General Ward (4-Shr)', val: rec.sharing_4 },
-                { label: 'Semi Private (2-Shr)', val: rec.sharing_2 },
-                { label: 'Single Private', val: rec.single },
-                { label: 'Executive / Deluxe', val: rec.executive },
-                { label: 'Suite', val: rec.suite },
-                { label: 'ICU / Critical Care', val: rec.icu }
-            ];
+            const wardTiers = [];
+            if (rec.standard_rate !== null && rec.standard_rate !== undefined) {
+                wardTiers.push({ label: 'Base / Std Rate', val: rec.standard_rate });
+            }
+            if (rec.bed_rates && typeof rec.bed_rates === 'object' && Object.keys(rec.bed_rates).length > 0) {
+                for (const bLabel in rec.bed_rates) {
+                    wardTiers.push({ label: bLabel, val: rec.bed_rates[bLabel] });
+                }
+            } else {
+                [
+                    { label: 'OPD / Daycare', val: rec.opd_rate },
+                    { label: 'General Ward (4-Shr)', val: rec.sharing_4 },
+                    { label: 'Semi Private (2-Shr)', val: rec.sharing_2 },
+                    { label: 'Single Private', val: rec.single },
+                    { label: 'Executive / Deluxe', val: rec.executive },
+                    { label: 'Suite', val: rec.suite },
+                    { label: 'ICU / Critical Care', val: rec.icu }
+                ].forEach(t => {
+                    if (t.val !== null && t.val !== undefined && t.val !== '') wardTiers.push(t);
+                });
+            }
 
-            const populatedWardCount = [rec.sharing_4, rec.sharing_2, rec.single, rec.executive, rec.suite, rec.icu, rec.opd_rate]
-                .filter(v => v !== null && v !== undefined && v !== '').length;
-            const wardCount = populatedWardCount || 6;
+            const populatedWardCount = wardTiers.filter(t => t.val !== null && t.val !== undefined && t.val !== '').length;
+            const wardCount = populatedWardCount || 1;
             const stdFormatted = formatWardINR(rec.standard_rate);
             let rateDetails = stdFormatted
                 ? `<div style="font-family: monospace; font-weight: 700; color: var(--primary); font-size: 0.8rem;">${stdFormatted}</div>`
@@ -18219,55 +19131,41 @@ Claims & Billing Assurance Desk
         const targetName = document.getElementById('soc-target-name-input')?.value.trim() || (socActiveFile ? socActiveFile.name.replace(/\.[^/.]+$/, '') : 'Apollo Master SOC');
         const socVersion = document.getElementById('soc-version-input')?.value.trim() || document.getElementById('deploy-version-tag')?.value.trim() || 'v2';
         const socEffDate = document.getElementById('soc-effective-date')?.value || document.getElementById('deploy-effective-date')?.value || new Date().toISOString().split('T')[0];
+        const targetUnitSelect = document.getElementById('soc-target-unit-select');
+        const targetUnit = (targetUnitSelect && targetUnitSelect.value) ? targetUnitSelect.value : ((window.currentUserUnit && window.currentUserUnit !== 'all') ? window.currentUserUnit : 'chennai_greams');
 
-        let insertedCount = 0;
-        
-        // Build fast O(1) index map of UNIFIED_TARIFFS to eliminate O(N^2) browser freezing
-        const tariffIndexMap = new Map();
-        for (let i = 0; i < UNIFIED_TARIFFS.length; i++) {
-            tariffIndexMap.set(String(UNIFIED_TARIFFS[i].id).trim(), i);
-        }
-
-        window.TARIFF_CUSTOM_INGESTED = window.TARIFF_CUSTOM_INGESTED || [];
-        window.mapCustomIngested = window.mapCustomIngested || {};
-
+        // Strictly replace custom ingested list for this commit (never mix two hospitals' tariffs!)
+        const committedRecords = [];
         const activeFileName = socActiveFile ? socActiveFile.name : targetName;
         window.ACTIVE_CUSTOM_INGESTED_NAME = activeFileName;
         window.ACTIVE_CUSTOM_INGESTED_TARGET = targetName;
         window.ACTIVE_CUSTOM_INGESTED_VERSION = socVersion;
         window.ACTIVE_CUSTOM_INGESTED_COUNT = validRecords.length;
+        window.ACTIVE_CUSTOM_INGESTED_UNIT = targetUnit;
+
         try {
             localStorage.setItem('brc_active_custom_ingested_meta', JSON.stringify({
                 file_name: activeFileName,
                 target_name: targetName,
                 version: socVersion,
                 effective_date: socEffDate,
+                unit_code: targetUnit,
                 count: validRecords.length,
                 committed_at: new Date().toISOString()
             }));
         } catch(e) {}
 
-        const targetUpper = String(targetName || '').toUpperCase();
-
         for (let i = 0; i < validRecords.length; i++) {
             const rec = validRecords[i];
+            const firstRateInMap = (rec.rates && typeof rec.rates === 'object') ? Object.values(rec.rates).find(v => typeof v === 'number' && !isNaN(v)) : null;
             const masterRec = {
                 id: rec.id,
                 code: rec.id,
                 name: rec.name,
                 category: rec.category || 'HOSPITAL_SERVICES',
                 department: rec.department || 'GENERAL',
-                rate: rec.standard_rate ?? rec.sharing_4 ?? rec.opd_rate ?? rec.single ?? null,
+                rate: rec.standard_rate ?? rec.sharing_4 ?? rec.single ?? rec.icu ?? rec.opd_rate ?? firstRateInMap ?? null,
                 standard_rate: rec.standard_rate ?? null,
-                rate2026: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rate2021: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rate2023: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rate2024: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rate2025: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rateCash2026: rec.opd_rate ?? rec.standard_rate ?? null,
-                rateExcelcare: rec.standard_rate ?? rec.sharing_4 ?? null,
-                rateExcelcareCash: rec.opd_rate ?? rec.standard_rate ?? null,
-                rateKolkata: rec.standard_rate ?? rec.sharing_4 ?? null,
                 opd_rate: rec.opd_rate ?? null,
                 sharing_4: rec.sharing_4 ?? null,
                 sharing_2: rec.sharing_2 ?? null,
@@ -18276,50 +19174,58 @@ Claims & Billing Assurance Desk
                 suite: rec.suite ?? null,
                 icu: rec.icu ?? null,
                 rates: rec.rates || {},
-                has_room_rates: rec.has_room_rates || false,
+                bed_rates: rec.bed_rates || {},
+                has_room_rates: rec.has_room_rates || (rec.rates && Object.keys(rec.rates).length > 0) || false,
                 is_time_based: rec.is_time_based || false,
                 time_unit: rec.time_unit || null,
                 is_slab: rec.is_slab || false,
                 unit: rec.unit || 'Per Quantity',
                 effective_from: rec.effective_from || null,
                 effective_to: rec.effective_to || null,
+                unit_code: targetUnit,
                 source: targetName,
                 is_soc_imported: true,
                 imported_at: new Date().toISOString()
             };
-
-            const key = String(rec.id).trim();
-            const existingIdx = tariffIndexMap.get(key);
-            if (existingIdx !== undefined) {
-                UNIFIED_TARIFFS[existingIdx] = { ...UNIFIED_TARIFFS[existingIdx], ...masterRec };
-            } else {
-                tariffIndexMap.set(key, UNIFIED_TARIFFS.length);
-                UNIFIED_TARIFFS.push(masterRec);
-                insertedCount++;
-            }
-
-            map2026[rec.id] = masterRec;
-            mapExcelcare[rec.id] = masterRec;
-            mapCash2026[rec.id] = masterRec;
-
-            window.TARIFF_CUSTOM_INGESTED.push(masterRec);
-            window.mapCustomIngested[rec.id] = masterRec;
-            const cleanId = String(rec.id).replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
-            if (cleanId && cleanId !== rec.id) window.mapCustomIngested[cleanId] = masterRec;
-            const unpadded = cleanId.replace(/^0+/, '');
-            if (unpadded && unpadded !== cleanId && unpadded !== rec.id) window.mapCustomIngested[unpadded] = masterRec;
-
-            if (targetUpper.includes('GIPSA') && typeof mapExcelcareGipsa2026 !== 'undefined') {
-                mapExcelcareGipsa2026[rec.id] = masterRec;
-                if (cleanId) mapExcelcareGipsa2026[cleanId] = masterRec;
-                if (unpadded) mapExcelcareGipsa2026[unpadded] = masterRec;
-            }
-            if (targetUpper.includes('CASH') && typeof mapExcelcareCash !== 'undefined') {
-                mapExcelcareCash[rec.id] = masterRec;
-                if (cleanId) mapExcelcareCash[cleanId] = masterRec;
-                if (unpadded) mapExcelcareCash[unpadded] = masterRec;
-            }
+            committedRecords.push(masterRec);
         }
+
+        // Bind strictly to custom_ingested + a dedicated hospital-isolated deployment entry!
+        window.TARIFF_CUSTOM_INGESTED = committedRecords;
+        window.mapCustomIngested = buildTariffIndexMap(committedRecords);
+
+        const depId = 'SOC-' + targetUnit.toUpperCase().slice(0, 6) + '-' + Date.now().toString().slice(-6);
+        const unitLabelText = targetUnitSelect && targetUnitSelect.selectedOptions[0] ? targetUnitSelect.selectedOptions[0].textContent : targetUnit;
+        const unitDepPayload = {
+            deployment_id: depId,
+            soc_name: targetName,
+            file_name: activeFileName,
+            version: socVersion,
+            effective_date: socEffDate,
+            unit_code: targetUnit,
+            target_scope: targetUnit,
+            target_scope_title: unitLabelText,
+            target_units: [targetUnit],
+            total_records: committedRecords.length,
+            deployed_by: window.currentUserEmail || window.currentUserRole || 'Administrator',
+            deployed_at: new Date().toISOString(),
+            status: 'ACTIVE_DEPLOYED'
+        };
+        bindDeployedRecordsToMemory(unitDepPayload, committedRecords);
+
+        // Persist 100% of records in IndexedDB (survives page refresh, zero 2,000-row limit!)
+        await apolloIdbSet('custom_ingested_records', committedRecords);
+        await apolloIdbSet('dep_' + depId, committedRecords);
+
+        try {
+            let existingDeps = [];
+            const rawDeps = localStorage.getItem('brc_central_deployments_v2');
+            if (rawDeps) existingDeps = JSON.parse(rawDeps);
+            existingDeps.push(unitDepPayload);
+            localStorage.setItem('brc_central_deployments_v2', JSON.stringify(existingDeps));
+        } catch(e) {}
+        if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+        if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
 
         const logEntry = {
             id: 'SOC_' + Date.now(),
@@ -18385,16 +19291,45 @@ Claims & Billing Assurance Desk
 
     function downloadSOCJson() {
         if (!socParsedResult) return;
-        const payload = socParsedResult.standard_json || socParsedResult;
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const targetUnitSel = document.getElementById('soc-target-unit-select');
+        const unitCode = (targetUnitSel && targetUnitSel.value) ? targetUnitSel.value : 'chennai_greams';
+        const folderCode = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[unitCode]) ? UNIT_FOLDER_ALIASES[unitCode] : unitCode;
+        const socName = document.getElementById('soc-target-name-input')?.value.trim() || (socActiveFile ? socActiveFile.name.replace(/\.[^/.]+$/, '') : 'hospital_soc');
+        const socVersion = document.getElementById('soc-version-input')?.value.trim() || 'v1';
+        const socEffDate = document.getElementById('soc-effective-date')?.value || new Date().toISOString().split('T')[0];
+        const recs = socParsedResult.valid_records || socParsedResult.records || [];
+
+        const folderPayload = {
+            schema_version: '2.5.2',
+            metadata: {
+                unit_code: folderCode,
+                target_tariff_name: socName,
+                version: socVersion,
+                effective_date: socEffDate,
+                source_file: socActiveFile ? socActiveFile.name : socName,
+                total_records: recs.length,
+                extracted_at: new Date().toISOString()
+            },
+            records: recs
+        };
+
+        const safeSlug = socName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'tariff_soc';
+        const fname = `${safeSlug}.json`;
+        const blob = new Blob([JSON.stringify(folderPayload, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        const fname = (socActiveFile ? socActiveFile.name.replace(/\.[^/.]+$/, "") : 'soc_export') + '_canonical.json';
         link.download = fname;
         link.click();
         URL.revokeObjectURL(url);
-        showToast(`Canonical JSON downloaded: ${fname}`, 'success');
+        showToast(`Downloaded ${fname} (${recs.length.toLocaleString('en-IN')} items). Upload directly to GitHub folder: tariffs/${folderCode}/`, 'success');
+
+        // Also auto-save directly into tariffs/<unit>/ folder when running local Python server
+        fetch('/api/tariffs/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ unit_code: folderCode, file_name: fname, payload: folderPayload })
+        }).catch(() => {});
     }
 
     function copySOCJson() {
@@ -18414,36 +19349,28 @@ Claims & Billing Assurance Desk
             return;
         }
 
+        const activeBedCats = window.getApolloBedCategories();
+        const bedHeaders = activeBedCats.map(c => c.label.toUpperCase());
         const templateHeaders = [
             'SERVICE_CODE',
             'SERVICE_NAME',
             'DEPARTMENT',
             'CATEGORY',
             'BASE_RATE',
-            'OPD_RATE',
-            'GW_RATE',
-            'SEMI_PRIVATE_RATE',
-            'PRIVATE_RATE',
-            'EXECUTIVE_RATE',
-            'SUITE_RATE',
-            'ICU_RATE',
+            ...bedHeaders,
             'BILLING_UNIT',
             'EFFECTIVE_FROM',
             'EFFECTIVE_TO',
             'REMARKS'
         ];
 
+        const makeBedVals = (base) => activeBedCats.map((c, idx) => Math.round(base * (1 + idx * 0.08)));
         const sampleRows = [
-            ['CONS001', 'OPD General Consultation', 'CONSULTATION', 'OPD', 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 'Per Visit', '2026-04-01', '2027-03-31', 'Standard initial visit'],
-            ['CONS002', 'IPD Visit - Specialist', 'CONSULTATION', 'IPD', 1200.0, 1200.0, 1200.0, 1300.0, 1400.0, 1400.0, 1500.0, 1400.0, 'Per Visit', '2026-04-01', '2027-03-31', 'Specialist inpatient rounds'],
-            ['LAB1001', 'Complete Blood Count (CBC)', 'PATHOLOGY', 'LABORATORY', 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 'Per Test', '2026-04-01', '2027-03-31', 'Routine hematology'],
-            ['RAD2005', 'USG Whole Abdomen', 'RADIOLOGY', 'IMAGING', 1200.0, 1200.0, 1200.0, 1200.0, 1200.0, 1200.0, 1200.0, 1200.0, 'Per Scan', '2026-04-01', '2027-03-31', 'Color Doppler Ultrasound'],
-            ['SUR3001', 'Laparoscopic Appendectomy', 'SURGERY', 'IPD_PROCEDURE', 35000.0, 35000.0, 35000.0, 38500.0, 42000.0, 45000.0, 52000.0, 47000.0, 'Per Procedure', '2026-04-01', '2027-03-31', 'Surgeon and OT charges'],
-            ['BED001', 'Room Rent / Bed Charges', 'ACCOMMODATION', 'ROOM_RENT', 2900.0, 0.0, 2900.0, 5500.0, 7500.0, 9000.0, 15000.0, 8500.0, 'Per Day', '2026-04-01', '2027-03-31', 'Inpatient bed accommodation per day'],
-            ['NUR001', 'Nursing and Allied Charges', 'NURSING', 'ACCOMMODATION', 1000.0, 500.0, 1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1500.0, 'Per Day', '2026-04-01', '2027-03-31', 'Routine nursing care per day'],
-            ['DC001', 'Bed Charges (Daycare Hourly)', 'DAYCARE', 'ACCOMMODATION', 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 350.0, 'Per Hour', '2026-04-01', '2027-03-31', 'Hourly observation daycare stay'],
-            ['TRI001', 'Triage Charge (1 to 3 Hours)', 'EMERGENCY', 'BED_CHARGES', 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, '1-3 Hours Slab', '2026-04-01', '2027-03-31', 'Emergency triage observation tier 1'],
-            ['ICU4001', 'Ventilator Charges per Hour', 'INTENSIVE CARE', 'EQUIPMENT', 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 500.0, 'Per Hour', '2026-04-01', '2027-03-31', 'Mechanical ventilation hourly']
+            ['CONS001', 'OPD General Consultation', 'CONSULTATION', 'OPD', 500, ...activeBedCats.map(() => 500), 'Per Visit', '2026-04-01', '2027-03-31', 'Standard initial visit'],
+            ['LAB1001', 'Complete Blood Count (CBC)', 'PATHOLOGY', 'LABORATORY', 350, ...makeBedVals(350), 'Per Test', '2026-04-01', '2027-03-31', 'Routine hematology'],
+            ['A1204', 'ULTRASOUND - WHOLE ABDOMEN', 'RADIOLOGY', 'IMAGING', 2200, ...makeBedVals(2200), 'Per Scan', '2026-04-01', '2027-03-31', 'Multi-bed ultrasound tariff'],
+            ['BED001', 'Room Rent / Bed Charges', 'ACCOMMODATION', 'ROOM_RENT', 2900, ...makeBedVals(2900), 'Per Day', '2026-04-01', '2027-03-31', 'Inpatient bed accommodation per day'],
+            ['ICU4001', 'Ventilator Charges per Hour', 'INTENSIVE CARE', 'EQUIPMENT', 500, ...activeBedCats.map(() => 500), 'Per Hour', '2026-04-01', '2027-03-31', 'Mechanical ventilation hourly']
         ];
 
         const wsData = [templateHeaders, ...sampleRows];
@@ -18479,28 +19406,46 @@ Claims & Billing Assurance Desk
         }
 
         const records = socParsedResult.records;
-        const exportRows = records.map((rec, idx) => ({
-            'Sl No': idx + 1,
-            'Item Code': rec.id || '',
-            'Service Description': rec.name || '',
-            'Department': rec.department || '',
-            'Category': rec.category || '',
-            'Base Rate (₹)': rec.standard_rate !== null && rec.standard_rate !== undefined ? rec.standard_rate : '',
-            'OPD Rate (₹)': rec.opd_rate !== null && rec.opd_rate !== undefined ? rec.opd_rate : '',
-            'GW / 4-Sharing (₹)': rec.sharing_4 !== null && rec.sharing_4 !== undefined ? rec.sharing_4 : '',
-            'Semi Private (₹)': rec.sharing_2 !== null && rec.sharing_2 !== undefined ? rec.sharing_2 : '',
-            'Single Private (₹)': rec.single !== null && rec.single !== undefined ? rec.single : '',
-            'Executive (₹)': rec.executive !== null && rec.executive !== undefined ? rec.executive : '',
-            'Suite (₹)': rec.suite !== null && rec.suite !== undefined ? rec.suite : '',
-            'ICU (₹)': rec.icu !== null && rec.icu !== undefined ? rec.icu : '',
-            'Billing Unit': rec.unit || 'Per Quantity',
-            'Time-Based': rec.is_time_based ? `Yes (/${rec.time_unit || 'time'})` : 'No',
-            'Effective From': rec.effective_from || '',
-            'Effective To': rec.effective_to || '',
-            'Validation Status': rec.validation_status || 'VALID',
-            'Source Row': rec.source_row || (idx + 1),
-            'Validation Issues': (rec.validation_errors || []).concat(rec.validation_warnings || []).join('; ')
-        }));
+        const allBedCols = new Set();
+        records.forEach(rec => {
+            if (rec.bed_rates && typeof rec.bed_rates === 'object') {
+                Object.keys(rec.bed_rates).forEach(k => allBedCols.add(k));
+            }
+        });
+        const bedColList = Array.from(allBedCols);
+
+        const exportRows = records.map((rec, idx) => {
+            const rowObj = {
+                'Sl No': idx + 1,
+                'Item Code': rec.id || '',
+                'Service Description': rec.name || '',
+                'Department': rec.department || '',
+                'Category': rec.category || '',
+                'Base Rate (₹)': rec.standard_rate !== null && rec.standard_rate !== undefined ? rec.standard_rate : ''
+            };
+            if (bedColList.length > 0) {
+                bedColList.forEach(bCol => {
+                    const v = rec.bed_rates ? rec.bed_rates[bCol] : null;
+                    rowObj[`${bCol} (₹)`] = (v !== null && v !== undefined) ? v : '';
+                });
+            } else {
+                rowObj['OPD Rate (₹)'] = rec.opd_rate ?? '';
+                rowObj['GW / 4-Sharing (₹)'] = rec.sharing_4 ?? '';
+                rowObj['Semi Private (₹)'] = rec.sharing_2 ?? '';
+                rowObj['Single Private (₹)'] = rec.single ?? '';
+                rowObj['Executive (₹)'] = rec.executive ?? '';
+                rowObj['Suite (₹)'] = rec.suite ?? '';
+                rowObj['ICU (₹)'] = rec.icu ?? '';
+            }
+            rowObj['Billing Unit'] = rec.unit || 'Per Quantity';
+            rowObj['Time-Based'] = rec.is_time_based ? `Yes (/${rec.time_unit || 'time'})` : 'No';
+            rowObj['Effective From'] = rec.effective_from || '';
+            rowObj['Effective To'] = rec.effective_to || '';
+            rowObj['Validation Status'] = rec.validation_status || 'VALID';
+            rowObj['Source Row'] = rec.source_row || (idx + 1);
+            rowObj['Validation Issues'] = (rec.validation_errors || []).concat(rec.validation_warnings || []).join('; ');
+            return rowObj;
+        });
 
         const ws = XLSX.utils.json_to_sheet(exportRows);
         ws['!cols'] = [

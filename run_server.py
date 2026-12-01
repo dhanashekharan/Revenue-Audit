@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import webbrowser
 import threading
@@ -220,6 +221,18 @@ class DatabaseSyncHandler(SimpleHTTPRequestHandler):
             logs = integrator.get_import_history()
             self.wfile.write(json.dumps({"status": "success", "logs": logs}).encode('utf-8'))
 
+        elif self.path.startswith('/api/tariffs/list'):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            unit = re.sub(r'[^a-zA-Z0-9_-]', '', (qs.get('unit', [''])[0] or '').strip())
+            unit_dir = os.path.join('tariffs', unit) if unit else ''
+            files = []
+            if unit and os.path.isdir(unit_dir):
+                files = sorted([f for f in os.listdir(unit_dir) if f.lower().endswith('.json') and f.lower() != 'manifest.json'])
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "success", "unit": unit, "files": files}).encode('utf-8'))
+
         elif self.path.startswith('/api/deploy_tariff'):
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
@@ -409,6 +422,44 @@ class DatabaseSyncHandler(SimpleHTTPRequestHandler):
                     self.send_success_response(f"Template '{tpl_key}' saved successfully")
                 else:
                     self.send_error_response(500, "Failed to save template")
+
+            elif self.path == '/api/tariffs/save':
+                data = json.loads(post_data.decode('utf-8'))
+                unit = re.sub(r'[^a-zA-Z0-9_-]', '', str(data.get('unit_code') or '').strip())
+                fname = os.path.basename(str(data.get('file_name') or 'tariff.json').strip())
+                fname = re.sub(r'[^a-zA-Z0-9._-]', '_', fname)
+                if not fname.lower().endswith('.json'):
+                    fname += '.json'
+                payload = data.get('payload')
+                if not unit or payload is None:
+                    self.send_error_response(400, "Missing unit_code or payload")
+                    return
+                unit_dir = os.path.join('tariffs', unit)
+                os.makedirs(unit_dir, exist_ok=True)
+                target_path = os.path.join(unit_dir, fname)
+                with open(target_path, 'w', encoding='utf-8') as f:
+                    json.dump(payload, f, indent=2)
+                # Keep manifest.json synced
+                mpath = os.path.join(unit_dir, 'manifest.json')
+                manifest = {"unit_code": unit, "tariffs": []}
+                if os.path.exists(mpath):
+                    try:
+                        with open(mpath, 'r', encoding='utf-8') as mf:
+                            manifest = json.load(mf)
+                    except Exception:
+                        pass
+                meta = payload.get('metadata', {}) if isinstance(payload, dict) else {}
+                tariffs_list = [t for t in manifest.get('tariffs', []) if (t.get('file') if isinstance(t, dict) else t) != fname]
+                tariffs_list.append({
+                    "file": fname,
+                    "name": meta.get('target_tariff_name', fname[:-5]),
+                    "version": meta.get('version', 'v1'),
+                    "effective_date": meta.get('effective_date', '')
+                })
+                manifest['tariffs'] = tariffs_list
+                with open(mpath, 'w', encoding='utf-8') as mf:
+                    json.dump(manifest, mf, indent=2)
+                self.send_success_response(f"Saved tariff JSON to tariffs/{unit}/{fname}")
 
             elif self.path == '/api/deploy_tariff':
                 payload = json.loads(post_data.decode('utf-8'))
