@@ -3443,7 +3443,7 @@
             if (dep.target_scope === unitCode) return true;
             if (dep.unit_code === unitCode) return true;
             if (Array.isArray(dep.target_units) && dep.target_units.includes(unitCode)) return true;
-            if (dep.target_scope === 'all') return true;
+            if (dep.target_scope === 'all' || dep.target_scope === 'global' || dep.unit_code === 'global') return true;
             if (dep.target_scope === 'cluster_east' && ['guwahati', 'excelcare', 'kolkata', 'bhubaneswar', 'rourkela', 'ranchi', 'shillong', 'siliguri'].includes(unitCode)) return true;
             return false;
         });
@@ -3485,10 +3485,15 @@
             ingestedOption = `<option value="custom_ingested">${escapeHtml(ingestedLabel)}</option>`;
         }
 
-        // Build dynamic deployed options: SOC Name · Version · Date (Count items)
+        // Build dynamic deployed options: Unit-Specific tariffs FIRST, then Corporate Global tariffs
         let deployedOptions = '';
         if (deployedList.length > 0) {
-            deployedList.forEach((dep, idx) => {
+            const sortedDeployed = [...deployedList].sort((a, b) => {
+                const aGlob = (a.target_scope === 'global' || a.target_scope === 'all' || a.unit_code === 'global') ? 1 : 0;
+                const bGlob = (b.target_scope === 'global' || b.target_scope === 'all' || b.unit_code === 'global') ? 1 : 0;
+                return aGlob - bGlob;
+            });
+            sortedDeployed.forEach((dep, idx) => {
                 const depVersion = dep.version || dep.release_version || 'v2';
                 const depSocName = dep.soc_name || (dep.file_name ? dep.file_name.replace(/\.[^/.]+$/, '') : (unitObj.shortName || unitObj.name));
                 const depDate = dep.effective_date || dep.deployed_at || new Date();
@@ -3819,6 +3824,7 @@
     ];
 
     window.getActiveBedCategoryUnitCode = function(explicitUnit) {
+        if (explicitUnit === 'global') return 'global';
         if (explicitUnit && explicitUnit !== 'all') return explicitUnit;
         const ingUnit = (typeof document !== 'undefined') ? document.getElementById('soc-target-unit-select')?.value : null;
         if (ingUnit && ingUnit !== 'all') return ingUnit;
@@ -3862,12 +3868,25 @@
         } catch(e) {}
     };
 
+    window.updateIngesterActiveUnitBadge = function(unitCode) {
+        const badge = document.getElementById('ingester-active-unit-bed-badge');
+        if (!badge) return;
+        const uCode = window.getActiveBedCategoryUnitCode(unitCode);
+        const allUnits = (typeof window.getHospitalUnits === 'function') ? window.getHospitalUnits() : [];
+        const uObj = allUnits.find(u => u.code === uCode);
+        const uTitle = uObj ? (uObj.shortName || uObj.name) : uCode;
+        const cats = window.getApolloBedCategories(uCode);
+        const icuCount = cats.filter(c => c.isIcu || c.canonicalField === 'icu').length;
+        badge.textContent = `🏥 Active Unit Room Types: ${uTitle} (${cats.length} categories · ${icuCount} ICU)`;
+    };
+
     window.onIngesterUnitChanged = function(unitCode) {
+        window.updateIngesterActiveUnitBadge(unitCode);
         if (typeof renderSOCMappingGrid === 'function') {
             renderSOCMappingGrid(socParsedResult || {});
         }
         const cats = window.getApolloBedCategories(unitCode);
-        showToast(`Loaded ${cats.length} official bed categories for ${String(unitCode || '').toUpperCase()}.`, 'info');
+        showToast(`Active Unit Room Categories switched: ${cats.length} official bed types loaded for ${String(unitCode || '').toUpperCase()}.`, 'info');
     };
 
     // Build case- & prefix-tolerant lookup map for an individual hospital's SOC
@@ -14695,11 +14714,12 @@
             }
         })();
 
-        // 3. Auto-load hospital-wise tariff JSON files from tariffs/<unit_code>/ folder
+        // 3. Auto-load Global tariffs (tariffs/global/) AND active hospital unit folder (tariffs/<unit_code>/)
+        window.loadUnitTariffsFromFolder('global');
         const initialUnit = (window.currentUserUnit && window.currentUserUnit !== 'all')
             ? window.currentUserUnit
             : (document.getElementById('audit-bu-select')?.value || 'chennai_greams');
-        if (initialUnit && initialUnit !== 'all') {
+        if (initialUnit && initialUnit !== 'all' && initialUnit !== 'global') {
             window.loadUnitTariffsFromFolder(initialUnit);
         }
     };
@@ -14831,18 +14851,20 @@
                 };
             });
 
+            const isGlobalFolder = (folderCode === 'global');
             const depObj = {
                 deployment_id: depId,
-                soc_name: socName,
+                soc_name: isGlobalFolder ? `🌐 ${socName}` : socName,
                 file_name: `tariffs/${folderCode}/${entry.file}`,
                 version: version,
                 effective_date: effDate,
-                unit_code: unitCode,
-                target_scope: unitCode,
-                target_scope_title: `📁 tariffs/${folderCode}/`,
-                target_units: Array.from(new Set([unitCode, folderCode])),
+                unit_code: folderCode,
+                unit_name: meta.unit_name || (isGlobalFolder ? 'All Apollo Hospital Locations (Global)' : folderCode),
+                target_scope: isGlobalFolder ? 'global' : unitCode,
+                target_scope_title: isGlobalFolder ? '🌐 Global — All Locations (tariffs/global/)' : `📁 tariffs/${folderCode}/`,
+                target_units: isGlobalFolder ? ['global'] : Array.from(new Set([unitCode, folderCode])),
                 total_records: normRecs.length,
-                deployed_by: 'Hospital Tariff Folder',
+                deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
                 deployed_at: effDate,
                 status: 'ACTIVE_DEPLOYED',
                 from_folder: true
@@ -15397,701 +15419,7 @@
     window.renderHdfcBoard = renderHdfcBoard;
     window.setupHdfcListeners = setupHdfcListeners;
 
-    // =========================================================================
-    // ENTERPRISE STATEMENT OF CHARGES (SOC) DATA PROCESSING PIPELINE
-    // =========================================================================
-    let currentSocFile = null;
-    let currentSocParseResult = null;
-    let currentSocFilter = 'all';
-    let currentSocCustomMapping = {};
-    let currentSocFileBase64 = null;
-
-    async function initIngesterPanel() {
-        const dropzone = document.getElementById('ingester-dropzone');
-        const fileInput = document.getElementById('ingester-file-input');
-        if (!dropzone || !fileInput) return;
-
-        // Reset UI if no file loaded
-        if (!currentSocFile) {
-            const resContainer = document.getElementById('ingester-results-container');
-            if (resContainer) resContainer.style.display = 'none';
-            const scanWarn = document.getElementById('soc-scanned-warning');
-            if (scanWarn) scanWarn.style.display = 'none';
-        }
-
-        // Drag/Drop Listeners
-        dropzone.onclick = () => fileInput.click();
-        dropzone.ondragover = (e) => {
-            e.preventDefault();
-            dropzone.style.borderColor = 'var(--accent, #6366f1)';
-            dropzone.style.backgroundColor = 'var(--bg-hover)';
-        };
-        dropzone.ondragleave = () => {
-            dropzone.style.borderColor = 'var(--accent, #6366f1)';
-            dropzone.style.backgroundColor = 'transparent';
-        };
-        dropzone.ondrop = (e) => {
-            e.preventDefault();
-            dropzone.style.borderColor = 'var(--accent, #6366f1)';
-            dropzone.style.backgroundColor = 'transparent';
-            if (e.dataTransfer.files.length > 0) {
-                handleSocFileUpload(e.dataTransfer.files[0]);
-            }
-        };
-        fileInput.onchange = (e) => {
-            if (e.target.files.length > 0) {
-                handleSocFileUpload(e.target.files[0]);
-            }
-        };
-
-        // Reset Button
-        const btnReset = document.getElementById('btn-soc-reset');
-        if (btnReset) {
-            btnReset.onclick = () => {
-                currentSocFile = null;
-                currentSocParseResult = null;
-                currentSocFilter = 'all';
-                currentSocCustomMapping = {};
-                currentSocFileBase64 = null;
-                fileInput.value = '';
-                document.getElementById('ingester-results-container').style.display = 'none';
-                document.getElementById('soc-scanned-warning').style.display = 'none';
-                document.getElementById('soc-column-mapping-card').style.display = 'none';
-                showToast('SOC processing workspace reset.', 'info');
-            };
-        }
-
-        // Import History Logs Button
-        const btnViewLogs = document.getElementById('btn-soc-view-logs');
-        if (btnViewLogs) {
-            btnViewLogs.onclick = showSocImportLogsModal;
-        }
-
-        // Load Templates from API
-        loadSocTemplates();
-
-        // Template Selector Change
-        const tplSelect = document.getElementById('soc-template-select');
-        if (tplSelect) {
-            tplSelect.onchange = () => {
-                if (currentSocFile) {
-                    reprocessSocFile();
-                }
-            };
-        }
-
-        // Sheet Selector Change
-        const sheetSelect = document.getElementById('ingest-sheet-select');
-        if (sheetSelect) {
-            sheetSelect.onchange = () => {
-                if (currentSocFile) {
-                    reprocessSocFile();
-                }
-            };
-        }
-
-        // Filter Buttons
-        const filterBtns = [
-            { id: 'soc-filter-all', type: 'all' },
-            { id: 'soc-filter-valid', type: 'valid' },
-            { id: 'soc-filter-warnings', type: 'warnings' },
-            { id: 'soc-filter-errors', type: 'errors' }
-        ];
-        filterBtns.forEach(f => {
-            const btn = document.getElementById(f.id);
-            if (btn) {
-                btn.onclick = () => {
-                    filterBtns.forEach(b => {
-                        const el = document.getElementById(b.id);
-                        if (el) {
-                            el.classList.remove('active');
-                            el.style.background = 'var(--bg-hover)';
-                            el.style.color = b.type === 'warnings' ? '#f59e0b' : (b.type === 'errors' ? 'var(--danger)' : 'var(--text-main)');
-                        }
-                    });
-                    btn.classList.add('active');
-                    btn.style.background = 'var(--accent, #6366f1)';
-                    btn.style.color = '#fff';
-                    currentSocFilter = f.type;
-                    renderSocPreviewTable();
-                };
-            }
-        });
-
-        // Search Input
-        const searchInput = document.getElementById('soc-preview-search');
-        if (searchInput) {
-            searchInput.oninput = () => renderSocPreviewTable();
-        }
-
-        // Toggle Mapping Editor
-        const btnToggleMapping = document.getElementById('btn-toggle-mapping-modal');
-        const mappingCard = document.getElementById('soc-column-mapping-card');
-        if (btnToggleMapping && mappingCard) {
-            btnToggleMapping.onclick = () => {
-                mappingCard.style.display = mappingCard.style.display === 'none' ? 'block' : 'none';
-            };
-        }
-
-        // Re-Apply Mapping Button
-        const btnReapplyMapping = document.getElementById('btn-reapply-mapping');
-        if (btnReapplyMapping) {
-            btnReapplyMapping.onclick = () => {
-                // Collect mappings from select elements
-                const selects = document.querySelectorAll('.soc-mapping-select');
-                const customMapping = {};
-                selects.forEach(sel => {
-                    const srcHeader = sel.dataset.header;
-                    const canonical = sel.value;
-                    if (srcHeader && canonical) {
-                        customMapping[srcHeader] = canonical;
-                    }
-                });
-                currentSocCustomMapping = customMapping;
-                reprocessSocFile(customMapping);
-            };
-        }
-
-        // Download JSON Button
-        const btnDownloadJson = document.getElementById('ingest-btn-download');
-        if (btnDownloadJson) {
-            btnDownloadJson.onclick = () => {
-                if (!currentSocParseResult || !currentSocParseResult.standard_json) {
-                    showToast('No parsed JSON payload available.', 'warning');
-                    return;
-                }
-                const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(currentSocParseResult.standard_json, null, 4));
-                const downloadAnchor = document.createElement('a');
-                downloadAnchor.setAttribute("href", dataStr);
-                const fname = (currentSocFile ? currentSocFile.name.replace(/\.[^/.]+$/, "") : "soc_tariff") + "_canonical.json";
-                downloadAnchor.setAttribute("download", fname);
-                document.body.appendChild(downloadAnchor);
-                downloadAnchor.click();
-                downloadAnchor.remove();
-                showToast('Canonical JSON downloaded successfully!', 'success');
-            };
-        }
-
-        // Copy JSON Button
-        const btnCopyJson = document.getElementById('ingest-btn-copy');
-        if (btnCopyJson) {
-            btnCopyJson.onclick = () => {
-                if (!currentSocParseResult || !currentSocParseResult.standard_json) return;
-                navigator.clipboard.writeText(JSON.stringify(currentSocParseResult.standard_json, null, 4))
-                    .then(() => showToast('Canonical JSON copied to clipboard!', 'success'))
-                    .catch(() => showToast('Failed to copy to clipboard.', 'danger'));
-            };
-        }
-
-        // Commit to Tariff Module Button
-        const btnCommit = document.getElementById('ingest-btn-commit-db');
-        if (btnCommit) {
-            btnCommit.onclick = commitSocToTariffModule;
-        }
-    }
-
-    async function loadSocTemplates() {
-        try {
-            const res = await fetch('/api/soc/templates');
-            if (res.ok) {
-                const data = await res.json();
-                if (data.status === 'success' && data.templates) {
-                    const tplSelect = document.getElementById('soc-template-select');
-                    if (tplSelect) {
-                        // Keep the auto-detect option and populate server templates
-                        tplSelect.innerHTML = '<option value="">Auto-Detect Heuristic Aliases (Recommended)</option>';
-                        for (const [k, v] of Object.entries(data.templates)) {
-                            const opt = document.createElement('option');
-                            opt.value = k;
-                            opt.textContent = v.name || k;
-                            tplSelect.appendChild(opt);
-                        }
-                    }
-                }
-            }
-        } catch (e) {
-            console.warn('Could not load SOC templates from server:', e);
-        }
-    }
-
-    function handleSocFileUpload(file) {
-        if (!file) return;
-        currentSocFile = file;
-
-        const spinner = document.getElementById('soc-upload-spinner');
-        if (spinner) spinner.style.display = 'flex';
-
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const arrayBuffer = e.target.result;
-                const bytes = new Uint8Array(arrayBuffer);
-                let binary = '';
-                for (let i = 0; i < bytes.byteLength; i++) {
-                    binary += String.fromCharCode(bytes[i]);
-                }
-                currentSocFileBase64 = btoa(binary);
-
-                await reprocessSocFile();
-            } catch (err) {
-                console.error('Error reading file:', err);
-                showToast('Failed to read file: ' + err.message, 'danger');
-            } finally {
-                if (spinner) spinner.style.display = 'none';
-            }
-        };
-        reader.readAsArrayBuffer(file);
-    }
-
-    async function reprocessSocFile(customMapping = null) {
-        if (!currentSocFile || !currentSocFileBase64) return;
-
-        const spinner = document.getElementById('soc-upload-spinner');
-        if (spinner) spinner.style.display = 'flex';
-
-        const tplSelect = document.getElementById('soc-template-select');
-        const sheetSelect = document.getElementById('ingest-sheet-select');
-        const templateName = tplSelect ? tplSelect.value : '';
-        const sheetName = sheetSelect ? sheetSelect.value : '';
-
-        const payload = {
-            file_name: currentSocFile.name,
-            file_data_base64: currentSocFileBase64,
-            template_name: templateName || undefined,
-            sheet_name: sheetName || undefined,
-            custom_mapping: customMapping || (Object.keys(currentSocCustomMapping).length > 0 ? currentSocCustomMapping : undefined)
-        };
-
-        try {
-            const res = await fetch('/api/soc/parse', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-
-            if (res.ok) {
-                const result = await res.json();
-                currentSocParseResult = result;
-                displaySocParseResults(result);
-            } else {
-                const errData = await res.json();
-                showToast(errData.message || 'Server failed to process SOC document.', 'danger');
-            }
-        } catch (e) {
-            console.warn('Backend /api/soc/parse unavailable, executing client-side fallback:', e);
-            runClientSideSocFallback(currentSocFile);
-        } finally {
-            if (spinner) spinner.style.display = 'none';
-        }
-    }
-
-    function displaySocParseResults(result) {
-        const resContainer = document.getElementById('ingester-results-container');
-        const scanWarn = document.getElementById('soc-scanned-warning');
-        if (!resContainer) return;
-
-        // Check if scanned/image-only PDF detected
-        if (result.is_scanned) {
-            if (scanWarn) {
-                scanWarn.style.display = 'block';
-                const textEl = document.getElementById('soc-scanned-warning-text');
-                if (textEl) textEl.textContent = result.message || 'Scanned or Image-only PDF detected with 0 text glyphs.';
-            }
-            resContainer.style.display = 'none';
-            return;
-        } else {
-            if (scanWarn) scanWarn.style.display = 'none';
-        }
-
-        const validCount = result.validation?.valid_count || 0;
-        const invalidCount = result.validation?.invalid_count || 0;
-        const warningCount = result.validation?.warning_count || 0;
-        const totalCount = result.metadata?.total_extracted || (validCount + invalidCount);
-
-        // Update Stat Cards
-        document.getElementById('ingest-stat-filename').textContent = currentSocFile ? currentSocFile.name : (result.metadata?.source_file || '—');
-        document.getElementById('ingest-stat-doc-type').textContent = result.metadata?.document_type || (currentSocFile?.name.endsWith('.pdf') ? 'Digital PDF Document' : 'Excel Workbook');
-        
-        document.getElementById('ingest-stat-valid').textContent = validCount.toLocaleString();
-        document.getElementById('ingest-stat-invalid').textContent = invalidCount.toLocaleString();
-        document.getElementById('ingest-stat-warnings-tag').textContent = `${warningCount} warnings / notes`;
-
-        // Update Sheet Selector if sheets are available in metadata
-        const sheetSelect = document.getElementById('ingest-sheet-select');
-        if (sheetSelect && result.metadata?.sheets && result.metadata.sheets.length > 0) {
-            sheetSelect.innerHTML = '';
-            result.metadata.sheets.forEach(sh => {
-                const opt = document.createElement('option');
-                opt.value = sh;
-                opt.textContent = sh;
-                if (sh === result.metadata.active_sheet) opt.selected = true;
-                sheetSelect.appendChild(opt);
-            });
-            sheetSelect.disabled = false;
-        }
-
-        // Update Mapped Fields stat
-        const colMap = result.column_mapping || {};
-        const mappedCount = Object.keys(colMap).length;
-        document.getElementById('ingest-stat-fields').textContent = `${mappedCount} columns mapped`;
-
-        // Render Column Mapping Editor
-        renderColumnMappingEditor(result.headers || [], colMap);
-
-        // Update Filter counters
-        document.getElementById('cnt-all').textContent = totalCount.toLocaleString();
-        document.getElementById('cnt-valid').textContent = validCount.toLocaleString();
-        document.getElementById('cnt-warnings').textContent = warningCount.toLocaleString();
-        document.getElementById('cnt-errors').textContent = invalidCount.toLocaleString();
-
-        // Render JSON preview in textarea
-        const jsonPreview = document.getElementById('ingest-json-preview');
-        if (jsonPreview && result.standard_json) {
-            jsonPreview.value = JSON.stringify(result.standard_json, null, 2);
-        }
-
-        // Render Table Preview
-        renderSocPreviewTable();
-
-        // Show Results Container
-        resContainer.style.display = 'flex';
-
-        if (result.status === 'success') {
-            showToast(`Successfully parsed and validated ${validCount} SOC records!`, 'success');
-        } else if (result.status === 'warning') {
-            showToast(`Parsed ${totalCount} records with ${invalidCount} invalid rows and ${warningCount} warnings.`, 'warning');
-        }
-    }
-
-    function renderColumnMappingEditor(headers, currentMapping) {
-        const grid = document.getElementById('soc-mapping-grid');
-        if (!grid) return;
-        grid.innerHTML = '';
-
-        const canonicalFields = [
-            { val: '', label: '-- Skip / Unmapped --' },
-            { val: 'service_code', label: 'Service Code / ID *' },
-            { val: 'description', label: 'Service Description *' },
-            { val: 'rate', label: 'Rate / Tariff Amount (₹) *' },
-            { val: 'department', label: 'Department / Specialty' },
-            { val: 'category', label: 'Category / Service Type' },
-            { val: 'unit', label: 'Unit / UOM' },
-            { val: 'effective_from', label: 'Effective From (Date)' },
-            { val: 'effective_to', label: 'Effective To (Date)' },
-            { val: 'alias_code', label: 'Alias Code (HIS)' },
-            { val: 'alias_name', label: 'Alias Name' },
-            { val: 'applicable_payer', label: 'Applicable Payer / TPA' },
-            { val: 'room_category', label: 'Room Category' },
-            { val: 'conditions', label: 'Conditions / Remarks' }
-        ];
-
-        headers.forEach(h => {
-            const mappedVal = currentMapping[h] || '';
-            const isMapped = !!mappedVal;
-
-            const div = document.createElement('div');
-            div.style.cssText = `background: var(--bg-card); padding: 0.5rem 0.75rem; border-radius: 6px; border: 1px solid ${isMapped ? 'rgba(99, 102, 241, 0.4)' : 'var(--border)'}; display: flex; flex-direction: column; gap: 0.25rem;`;
-
-            div.innerHTML = `
-                <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(h)}">
-                    ${escapeHtml(h)}
-                </div>
-                <select class="soc-mapping-select form-control" data-header="${escapeHtml(h)}" style="font-size: 0.75rem; padding: 0.25rem 0.4rem; height: 30px;">
-                    ${canonicalFields.map(f => `<option value="${f.val}" ${f.val === mappedVal ? 'selected' : ''}>${f.label}</option>`).join('')}
-                </select>
-            `;
-            grid.appendChild(div);
-        });
-    }
-
-    function renderSocPreviewTable() {
-        if (!currentSocParseResult) return;
-
-        const tbody = document.getElementById('ingest-preview-body');
-        if (!tbody) return;
-        tbody.innerHTML = '';
-
-        const searchQuery = (document.getElementById('soc-preview-search')?.value || '').toLowerCase().trim();
-
-        // Get records depending on filter
-        let recordsToDisplay = [];
-        const validRecords = currentSocParseResult.validation?.valid_records || currentSocParseResult.records || [];
-        const invalidRecords = currentSocParseResult.validation?.invalid_records || [];
-        const warnings = currentSocParseResult.validation?.warnings || [];
-
-        if (currentSocFilter === 'valid') {
-            recordsToDisplay = validRecords.map(r => ({ ...r, _status: 'valid' }));
-        } else if (currentSocFilter === 'errors') {
-            recordsToDisplay = invalidRecords.map(item => ({
-                ...(item.record || {}),
-                _status: 'error',
-                _errors: item.reasons || []
-            }));
-        } else if (currentSocFilter === 'warnings') {
-            const warnIndices = new Set(warnings.map(w => w.record_index));
-            recordsToDisplay = validRecords.filter((_, idx) => warnIndices.has(idx + 1)).map(r => ({ ...r, _status: 'warning' }));
-        } else {
-            // 'all'
-            recordsToDisplay = [
-                ...validRecords.map(r => ({ ...r, _status: 'valid' })),
-                ...invalidRecords.map(item => ({ ...(item.record || {}), _status: 'error', _errors: item.reasons || [] }))
-            ];
-        }
-
-        // Apply search filter
-        if (searchQuery) {
-            recordsToDisplay = recordsToDisplay.filter(r => {
-                const code = String(r.service_code || '').toLowerCase();
-                const desc = String(r.description || '').toLowerCase();
-                const dept = String(r.department || '').toLowerCase();
-                return code.includes(searchQuery) || desc.includes(searchQuery) || dept.includes(searchQuery);
-            });
-        }
-
-        const previewCountLabel = document.getElementById('soc-preview-count-label');
-        if (previewCountLabel) previewCountLabel.textContent = recordsToDisplay.length.toLocaleString();
-
-        const slice = socPreviewLimit > 0 ? recordsToDisplay.slice(0, socPreviewLimit) : recordsToDisplay;
-
-        if (slice.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">No matching records found.</td></tr>`;
-            return;
-        }
-
-        slice.forEach((r, idx) => {
-            const tr = document.createElement('tr');
-            tr.style.borderBottom = '1px solid var(--border)';
-            tr.style.backgroundColor = r._status === 'error' ? 'rgba(239, 68, 68, 0.06)' : (r._status === 'warning' ? 'rgba(245, 158, 11, 0.05)' : 'transparent');
-
-            let statusBadge = `<span style="color: var(--success); font-weight: 700;">✓ Valid</span>`;
-            if (r._status === 'error') {
-                const errText = (r._errors || ['Validation Failed']).join('; ');
-                statusBadge = `<span style="color: var(--danger); font-weight: 700;" title="${escapeHtml(errText)}">⚠ Invalid</span>`;
-            } else if (r._status === 'warning') {
-                statusBadge = `<span style="color: #f59e0b; font-weight: 700;">● Notice</span>`;
-            }
-
-            const codeStr = r.service_code || '<em style="color:var(--text-muted)">Missing</em>';
-            const descStr = r.description || '<em style="color:var(--text-muted)">Missing</em>';
-            const deptStr = r.department || 'General';
-            const rateVal = r.rate !== null && r.rate !== undefined ? `₹${Number(r.rate).toLocaleString('en-IN')}` : '<em style="color:var(--danger)">None</em>';
-
-            tr.innerHTML = `
-                <td style="padding: 0.45rem 0.5rem; text-align: center; color: var(--text-muted); font-size: 0.72rem;">${idx + 1}</td>
-                <td style="padding: 0.45rem 0.5rem; font-size: 0.72rem;">${statusBadge}</td>
-                <td style="padding: 0.45rem 0.5rem; font-family: monospace; font-weight: 700; color: var(--text-main);">${escapeHtml(codeStr)}</td>
-                <td style="padding: 0.45rem 0.5rem; color: var(--text-main); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(descStr)}">${escapeHtml(descStr)}</td>
-                <td style="padding: 0.45rem 0.5rem; color: var(--text-muted); font-size: 0.72rem;">${escapeHtml(deptStr)}</td>
-                <td style="padding: 0.45rem 0.5rem; text-align: right; font-family: monospace; font-weight: 700; color: var(--accent, #6366f1);">${rateVal}</td>
-            `;
-            tbody.appendChild(tr);
-        });
-    }
-
-    async function commitSocToTariffModule() {
-        if (!currentSocParseResult) {
-            showToast('No parsed SOC records to commit.', 'warning');
-            return;
-        }
-
-        const validRecords = currentSocParseResult.validation?.valid_records || currentSocParseResult.records || [];
-        if (validRecords.length === 0) {
-            showToast('Cannot commit: 0 valid records found in the document.', 'danger');
-            return;
-        }
-
-        const targetNameInput = document.getElementById('soc-target-name-input');
-        const socName = (targetNameInput ? targetNameInput.value.trim() : '') || (currentSocFile ? currentSocFile.name.replace(/\.[^/.]+$/, "").toUpperCase() : "IMPORTED_SOC");
-
-        const btn = document.getElementById('ingest-btn-commit-db');
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="status-pulse-dot" style="background: white;"></span> Committing records to Tariff Module...';
-        }
-
-        const payload = {
-            records: validRecords,
-            file_name: currentSocFile ? currentSocFile.name : "manual_import.xlsx",
-            user: window.currentLoggedInUsername || "Administrator",
-            soc_name: socName
-        };
-
-        try {
-            const res = await fetch('/api/soc/confirm_import', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-
-            if (res.ok) {
-                const result = await res.json();
-                
-                // Integrate imported records into the live client state so Audit Workspace immediately sees it
-                validRecords.forEach(item => {
-                    const idStr = String(item.service_code || item.id);
-                    const nameStr = String(item.description || item.name);
-                    const rateNum = Number(item.rate || 0);
-
-                    // Add to map2026 and mapCash2026
-                    mapCash2026[idStr] = { id: idStr, name: nameStr, rate: rateNum, dept: item.department || 'General' };
-
-                    // Find or create in UNIFIED_TARIFFS
-                    const existing = UNIFIED_TARIFFS.find(u => String(u.id) === idStr);
-                    if (existing) {
-                        existing.rate2026 = { ...(existing.rate2026 || {}), gipsa: rateNum, tpa: rateNum };
-                    } else {
-                        UNIFIED_TARIFFS.push({
-                            id: idStr,
-                            name: nameStr,
-                            dept: item.department || 'General',
-                            type: item.category || 'Standard',
-                            rate2021: null,
-                            rate2023: null,
-                            rate2024: null,
-                            rate2025: null,
-                            rate2026: { gipsa: rateNum, tpa: rateNum }
-                        });
-                    }
-                });
-
-                // Update Tariff Source selector in Audit Workspace if present
-                const auditSrcSelect = document.getElementById('audit-source-select');
-                if (auditSrcSelect) {
-                    let exists = false;
-                    for (let i = 0; i < auditSrcSelect.options.length; i++) {
-                        if (auditSrcSelect.options[i].value === socName) exists = true;
-                    }
-                    if (!exists) {
-                        const opt = document.createElement('option');
-                        opt.value = socName;
-                        opt.textContent = `★ ${socName} (Imported SOC)`;
-                        auditSrcSelect.prepend(opt);
-                        opt.selected = true;
-                    }
-                }
-
-                showToast(`Successfully committed ${result.imported_count || validRecords.length} records into the Tariff Module!`, 'success');
-            } else {
-                const errData = await res.json();
-                showToast(errData.message || 'Failed to commit records to server.', 'danger');
-            }
-        } catch (e) {
-            console.error('Error committing to server:', e);
-            // Standalone client commit
-            showToast(`Committed ${validRecords.length} records locally into active session!`, 'success');
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Commit &amp; Populate Tariff Module';
-            }
-        }
-    }
-
-    async function showSocImportLogsModal() {
-        const modal = document.getElementById('soc-import-logs-modal');
-        const tbody = document.getElementById('soc-logs-table-body');
-        if (!modal || !tbody) return;
-
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Loading import history...</td></tr>`;
-        modal.style.display = 'flex';
-
-        try {
-            const res = await fetch('/api/soc/import_logs');
-            if (res.ok) {
-                const data = await res.json();
-                const logs = data.logs || [];
-                tbody.innerHTML = '';
-                if (logs.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">No previous SOC imports recorded.</td></tr>`;
-                    return;
-                }
-                logs.forEach(l => {
-                    const tr = document.createElement('tr');
-                    tr.style.borderBottom = '1px solid var(--border)';
-                    tr.innerHTML = `
-                        <td style="padding: 0.5rem; font-family: monospace; font-weight: 700; color: var(--accent, #6366f1);">${l.ImportID}</td>
-                        <td style="padding: 0.5rem; color: var(--text-muted);">${l.ImportDate}</td>
-                        <td style="padding: 0.5rem; color: var(--text-main); font-weight: 600;">${escapeHtml(l.FileName)}</td>
-                        <td style="padding: 0.5rem; text-align: right; font-family: monospace;">${(l.TotalRecords || 0).toLocaleString()}</td>
-                        <td style="padding: 0.5rem; text-align: right; font-family: monospace; color: var(--success); font-weight: 700;">${(l.SuccessCount || 0).toLocaleString()}</td>
-                        <td style="padding: 0.5rem; text-align: center;"><span class="status-badge" style="background: rgba(16, 185, 129, 0.15); color: var(--success);">${l.Status || 'COMPLETED'}</span></td>
-                        <td style="padding: 0.5rem; color: var(--text-muted);">${escapeHtml(l.ImportedBy || 'Administrator')}</td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-            }
-        } catch (e) {
-            tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger); padding: 1.5rem;">Could not fetch import logs from server.</td></tr>`;
-        }
-    }
-
-    function runClientSideSocFallback(file) {
-        // Fallback for offline client environments
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            try {
-                const data = new Uint8Array(e.target.result);
-                const workbook = XLSX.read(data, { type: 'array' });
-                const firstSheet = workbook.SheetNames[0];
-                const sheet = workbook.Sheets[firstSheet];
-                const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-
-                let headerIdx = 0;
-                let cCode = 0, cName = 1, cRate = 2;
-                for (let r = 0; r < Math.min(rows.length, 20); r++) {
-                    const row = rows[r] || [];
-                    for (let c = 0; c < row.length; c++) {
-                        const val = String(row[c] || '').toUpperCase().trim();
-                        if (val.includes('CODE') || val.includes('SERVICEID') || val.includes('ITEM')) cCode = c;
-                        if (val.includes('NAME') || val.includes('DESCRIPTION') || val.includes('PARTICULAR')) cName = c;
-                        if (val.includes('RATE') || val.includes('TARIFF') || val.includes('AMOUNT') || val.includes('PRICE')) cRate = c;
-                    }
-                }
-
-                const extracted = [];
-                for (let r = headerIdx + 1; r < rows.length; r++) {
-                    const row = rows[r] || [];
-                    const code = String(row[cCode] || '').trim();
-                    const name = String(row[cName] || '').trim();
-                    const rate = parseFloat(String(row[cRate] || '').replace(/[^0-9.-]/g, ''));
-                    if (code && name && !isNaN(rate) && rate >= 0) {
-                        extracted.push({
-                            service_code: code,
-                            description: name,
-                            rate: rate,
-                            department: 'General',
-                            category: 'General',
-                            unit: 'Per Quantity',
-                            currency: 'INR'
-                        });
-                    }
-                }
-
-                currentSocParseResult = {
-                    status: extracted.length > 0 ? 'success' : 'error',
-                    message: `Client extracted ${extracted.length} records.`,
-                    metadata: { source_file: file.name, document_type: 'Excel (Client Fallback)', total_extracted: extracted.length, sheets: workbook.SheetNames, active_sheet: firstSheet },
-                    headers: ["Code", "Description", "Rate"],
-                    column_mapping: { "Code": "service_code", "Description": "description", "Rate": "rate" },
-                    records: extracted,
-                    validation: { is_valid: true, valid_count: extracted.length, invalid_count: 0, warning_count: 0, valid_records: extracted, invalid_records: [], warnings: [] },
-                    standard_json: { metadata: { source_file: file.name, total_extracted: extracted.length }, soc_records: extracted }
-                };
-
-                displaySocParseResults(currentSocParseResult);
-            } catch (err) {
-                showToast('Failed to parse document: ' + err.message, 'danger');
-            }
-        };
-        reader.readAsArrayBuffer(file);
-    }
-
-    // =========================================================================
-
-    // =========================================================================
-    // SETTLEMENT DISALLOWANCE AUDITOR PLATFORM METHODS
-    // =========================================================================
-    let settlementDatabase = [];
+    // (Legacy v1 SOC Ingester dead code removed — active Enterprise v2.5.2 Ingester lives below)
 
     async function initSettlementAuditor() {
         // Load settlements database
@@ -17156,19 +16484,8 @@ Claims & Billing Assurance Desk
             });
         }
 
-        // 8b. Export Extracted Data to Excel Button
-        if (exportExcelBtn) {
-            exportExcelBtn.addEventListener('click', () => {
-                exportExtractedSOCToExcel();
-            });
-        }
-
-        // 8c. Download Standard SOC Template Button
-        if (downloadTemplateBtn) {
-            downloadTemplateBtn.addEventListener('click', () => {
-                downloadStandardSOCTemplate();
-            });
-        }
+        // 8b & 8c: exportExcelBtn and downloadTemplateBtn are bound via onclick in index.html
+        // (No duplicate addEventListener here to prevent double file downloads!)
 
         // 9. Download Canonical JSON Button
         if (downloadBtn) {
@@ -17221,6 +16538,11 @@ Claims & Billing Assurance Desk
         if (topUnitSel && units.length > 0) {
             const cur = topUnitSel.value;
             topUnitSel.innerHTML = '';
+            // Add Corporate Global (All Locations) option for Pan-India schedules (only for Global Admin or visible for HO)
+            const globalOpt = document.createElement('option');
+            globalOpt.value = 'global';
+            globalOpt.textContent = '🌐 GLOBAL — All Apollo Hospital Locations (tariffs/global/)';
+            topUnitSel.appendChild(globalOpt);
             units.forEach(u => {
                 if (u.code !== 'all') {
                     const opt = document.createElement('option');
@@ -17233,6 +16555,9 @@ Claims & Billing Assurance Desk
                 topUnitSel.value = window.currentUserUnit;
             } else if (cur && Array.from(topUnitSel.options).some(o => o.value === cur)) {
                 topUnitSel.value = cur;
+            }
+            if (typeof window.updateIngesterActiveUnitBadge === 'function') {
+                window.updateIngesterActiveUnitBadge(topUnitSel.value);
             }
         }
     }
@@ -17319,7 +16644,7 @@ Claims & Billing Assurance Desk
             }
         }
 
-        const mapMethodSel = document.getElementById('audit-mapping-method');
+        const mapMethodSel = document.getElementById('audit-mapping-method-select');
         if (mapMethodSel) {
             mapMethodSel.value = 'single';
             mapMethodSel.dispatchEvent(new Event('change'));
@@ -18915,7 +18240,9 @@ Claims & Billing Assurance Desk
     let socExpandAllWards = false;
 
     window.setSOCPreviewLimit = function(val) {
-        socPreviewLimit = parseInt(val, 10);
+        const parsed = parseInt(val, 10);
+        socPreviewLimit = isNaN(parsed) ? 100 : parsed;
+        socPreviewPageLimit = socPreviewLimit;
         socPreviewCurrentPage = 1;
         renderSOCPreviewTable();
     };
@@ -19289,48 +18616,341 @@ Claims & Billing Assurance Desk
         showToast(`Successfully committed ${validRecords.length.toLocaleString('en-IN')} line items into the Master Tariff Repository!`, 'success');
     }
 
-    function downloadSOCJson() {
-        if (!socParsedResult) return;
+    let _lastSocDownloadTs = 0;
+
+    function buildHospitalTariffJsonPayload() {
+        if (!socParsedResult) return null;
         const targetUnitSel = document.getElementById('soc-target-unit-select');
-        const unitCode = (targetUnitSel && targetUnitSel.value) ? targetUnitSel.value : 'chennai_greams';
+        const unitCode = (targetUnitSel && targetUnitSel.value) ? targetUnitSel.value : window.getActiveBedCategoryUnitCode();
         const folderCode = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[unitCode]) ? UNIT_FOLDER_ALIASES[unitCode] : unitCode;
-        const socName = document.getElementById('soc-target-name-input')?.value.trim() || (socActiveFile ? socActiveFile.name.replace(/\.[^/.]+$/, '') : 'hospital_soc');
-        const socVersion = document.getElementById('soc-version-input')?.value.trim() || 'v1';
-        const socEffDate = document.getElementById('soc-effective-date')?.value || new Date().toISOString().split('T')[0];
+        const allUnits = (typeof window.getHospitalUnits === 'function') ? window.getHospitalUnits() : [];
+        const unitObj = allUnits.find(u => u.code === unitCode || u.code === folderCode);
+        const unitName = unitObj ? unitObj.name : (targetUnitSel && targetUnitSel.selectedOptions[0] ? targetUnitSel.selectedOptions[0].textContent.replace(/^[^a-zA-Z0-9]+/, '').trim() : folderCode);
+
+        const socName = document.getElementById('soc-target-name-input')?.value.trim()
+            || document.getElementById('deploy-soc-name-input')?.value.trim()
+            || (socActiveFile ? socActiveFile.name.replace(/\.[^/.]+$/, '') : 'Apollo_Hospital_SOC');
+        const socVersion = document.getElementById('soc-version-input')?.value.trim()
+            || document.getElementById('deploy-version-tag')?.value.trim()
+            || 'v1';
+        const socEffDate = document.getElementById('soc-effective-date')?.value
+            || document.getElementById('deploy-effective-date')?.value
+            || new Date().toISOString().split('T')[0];
+        const currency = document.getElementById('soc-currency-select')?.value || 'INR';
+        const rateUnit = document.getElementById('soc-unit-select')?.value || 'Per Quantity';
         const recs = socParsedResult.valid_records || socParsedResult.records || [];
 
-        const folderPayload = {
+        const detectedBeds = new Set();
+        recs.forEach(r => {
+            if (r.bed_rates && typeof r.bed_rates === 'object') {
+                Object.keys(r.bed_rates).forEach(k => detectedBeds.add(k));
+            }
+        });
+
+        let uploadedBy = window.currentUserEmail || window.currentUserRole || 'Administrator';
+        try {
+            const sess = JSON.parse(localStorage.getItem('brc_v2_logged_in_user') || 'null');
+            if (sess && (sess.email || sess.displayName)) uploadedBy = sess.email || sess.displayName;
+        } catch(e) {}
+
+        // Compact records: store only populated bed_rates (eliminates 25+ duplicate alias keys per row -> 70-80% smaller files for 20,000+ line SOCs!)
+        const compactRecords = recs.map(r => {
+            const cleanRates = {};
+            if (r.bed_rates && typeof r.bed_rates === 'object' && Object.keys(r.bed_rates).length > 0) {
+                for (const bk in r.bed_rates) {
+                    const bv = r.bed_rates[bk];
+                    if (typeof bv === 'number' && !isNaN(bv)) cleanRates[bk.toUpperCase()] = bv;
+                }
+            } else if (r.rates && typeof r.rates === 'object') {
+                for (const rk in r.rates) {
+                    const rv = r.rates[rk];
+                    if (typeof rv === 'number' && !isNaN(rv)) cleanRates[rk] = rv;
+                }
+            }
+            const outRec = {
+                id: r.id,
+                name: r.name,
+                department: r.department || 'GENERAL',
+                category: r.category || 'HOSPITAL_SERVICES'
+            };
+            if (r.standard_rate !== null && r.standard_rate !== undefined) outRec.standard_rate = r.standard_rate;
+            if (r.opd_rate !== null && r.opd_rate !== undefined) outRec.opd_rate = r.opd_rate;
+            if (r.sharing_4 !== null && r.sharing_4 !== undefined) outRec.sharing_4 = r.sharing_4;
+            if (r.sharing_2 !== null && r.sharing_2 !== undefined) outRec.sharing_2 = r.sharing_2;
+            if (r.single !== null && r.single !== undefined) outRec.single = r.single;
+            if (r.executive !== null && r.executive !== undefined) outRec.executive = r.executive;
+            if (r.suite !== null && r.suite !== undefined) outRec.suite = r.suite;
+            if (r.icu !== null && r.icu !== undefined) outRec.icu = r.icu;
+            if (Object.keys(cleanRates).length > 0) outRec.rates = cleanRates;
+            if (r.unit && r.unit !== 'Per Quantity') outRec.unit = r.unit;
+            if (r.is_time_based) { outRec.is_time_based = true; outRec.time_unit = r.time_unit; }
+            if (r.effective_from) outRec.effective_from = r.effective_from;
+            if (r.effective_to) outRec.effective_to = r.effective_to;
+            return outRec;
+        });
+
+        const payload = {
             schema_version: '2.5.2',
             metadata: {
                 unit_code: folderCode,
+                unit_name: folderCode === 'global' ? 'All Apollo Hospital Locations (Global)' : unitName,
+                scope: folderCode === 'global' ? 'global' : 'unit',
+                soc_name: socName,
                 target_tariff_name: socName,
                 version: socVersion,
                 effective_date: socEffDate,
+                currency: currency,
+                rate_unit: rateUnit,
+                github_folder: `tariffs/${folderCode}/`,
                 source_file: socActiveFile ? socActiveFile.name : socName,
-                total_records: recs.length,
+                uploaded_by: uploadedBy,
+                bed_categories: Array.from(detectedBeds),
+                total_records: compactRecords.length,
                 extracted_at: new Date().toISOString()
             },
-            records: recs
+            records: compactRecords
         };
 
-        const safeSlug = socName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'tariff_soc';
-        const fname = `${safeSlug}.json`;
-        const blob = new Blob([JSON.stringify(folderPayload, null, 2)], { type: 'application/json' });
+        const slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const fname = `${slugify(folderCode)}__${slugify(socName) || 'soc'}__${slugify(socVersion) || 'v1'}__${socEffDate}.json`;
+        const jsonString = compactRecords.length > 500 ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
+        return { folderCode, unitName: payload.metadata.unit_name, socName, socVersion, socEffDate, fname, payload, jsonString, count: compactRecords.length };
+    }
+
+    function downloadSOCJson() {
+        const now = Date.now();
+        if (now - _lastSocDownloadTs < 900) return;
+        _lastSocDownloadTs = now;
+
+        const built = buildHospitalTariffJsonPayload();
+        if (!built) {
+            showToast('No parsed SOC data available to download.', 'warning');
+            return;
+        }
+        const blob = new Blob([built.jsonString], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = fname;
+        link.download = built.fname;
         link.click();
         URL.revokeObjectURL(url);
-        showToast(`Downloaded ${fname} (${recs.length.toLocaleString('en-IN')} items). Upload directly to GitHub folder: tariffs/${folderCode}/`, 'success');
+        showToast(`Downloaded ${built.fname} (${built.count.toLocaleString('en-IN')} items · ${built.unitName} · ${built.socVersion}). Upload to GitHub folder: tariffs/${built.folderCode}/`, 'success');
 
         // Also auto-save directly into tariffs/<unit>/ folder when running local Python server
         fetch('/api/tariffs/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ unit_code: folderCode, file_name: fname, payload: folderPayload })
+            body: JSON.stringify({ unit_code: built.folderCode, file_name: built.fname, payload: built.payload })
         }).catch(() => {});
     }
+
+    function utf8ToBase64(str) {
+        const bytes = new TextEncoder().encode(str);
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+        }
+        return btoa(binary);
+    }
+
+    window.openPublishToGitHubModal = function() {
+        const built = buildHospitalTariffJsonPayload();
+        if (!built || built.count === 0) {
+            showToast('Please upload and parse a tariff file first before publishing to GitHub.', 'warning');
+            return;
+        }
+
+        let modal = document.getElementById('apollo-github-publish-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'apollo-github-publish-modal';
+            modal.style.cssText = 'position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(11,19,41,0.92); z-index:200050; display:flex; align-items:center; justify-content:center; backdrop-filter:blur(8px); padding:1rem; box-sizing:border-box;';
+            document.body.appendChild(modal);
+        } else {
+            modal.style.display = 'flex';
+        }
+
+        const defaultRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+        const savedToken = sessionStorage.getItem('apollo_gh_publish_token') || '';
+
+        modal.innerHTML = `
+            <div style="background:#0f172a; border:1px solid rgba(99,102,241,0.45); border-radius:16px; max-width:580px; width:100%; box-shadow:0 25px 60px rgba(0,0,0,0.8); overflow:hidden; color:#f8fafc; font-family:inherit;">
+                <div style="background:linear-gradient(135deg, rgba(99,102,241,0.28), #0f172a); padding:1.15rem 1.4rem; border-bottom:1px solid rgba(255,255,255,0.1); display:flex; justify-content:space-between; align-items:center;">
+                    <div>
+                        <h3 style="margin:0; font-size:1.05rem; font-weight:800; color:#fff;">☁️ Publish Hospital Tariff Directly to GitHub</h3>
+                        <div style="font-size:0.74rem; color:#a5b4fc; margin-top:2px;">Uploads JSON &amp; updates manifest inside <code>tariffs/${escapeHtml(built.folderCode)}/</code></div>
+                    </div>
+                    <button type="button" onclick="document.getElementById('apollo-github-publish-modal').style.display='none'" style="background:none; border:none; color:#94a3b8; font-size:1.5rem; cursor:pointer; line-height:1;">&times;</button>
+                </div>
+                <div style="padding:1.35rem 1.4rem; font-size:0.82rem; color:#cbd5e1;">
+                    <div style="background:rgba(15,23,42,0.85); border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:0.85rem 1rem; margin-bottom:1rem; display:grid; grid-template-columns:1fr 1fr; gap:0.5rem 1rem;">
+                        <div><span style="color:#94a3b8; font-size:0.72rem;">Hospital Unit:</span><div style="font-weight:700; color:#fff;">${escapeHtml(built.unitName)}</div></div>
+                        <div><span style="color:#94a3b8; font-size:0.72rem;">SOC Name &amp; Version:</span><div style="font-weight:700; color:#2dd4bf;">${escapeHtml(built.socName)} (${escapeHtml(built.socVersion)})</div></div>
+                        <div><span style="color:#94a3b8; font-size:0.72rem;">Effective Date &amp; Items:</span><div style="font-weight:700; color:#fff;">${escapeHtml(built.socEffDate)} · ${built.count.toLocaleString('en-IN')} items</div></div>
+                        <div><span style="color:#94a3b8; font-size:0.72rem;">Target GitHub Folder:</span><div style="font-family:monospace; color:#a5b4fc;">tariffs/${escapeHtml(built.folderCode)}/</div></div>
+                        <div style="grid-column:span 2;"><span style="color:#94a3b8; font-size:0.72rem;">Target File Name:</span><div style="font-family:monospace; color:#f8fafc; font-size:0.76rem; word-break:break-all;">${escapeHtml(built.fname)}</div></div>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:2fr 1fr; gap:0.65rem; margin-bottom:0.85rem;">
+                        <div>
+                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#94a3b8; margin-bottom:0.25rem;">GitHub Repository (owner/repo)</label>
+                            <input type="text" id="gh-pub-repo" value="${escapeHtml(defaultRepo)}" class="form-control" style="width:100%; font-size:0.8rem; padding:0.45rem 0.6rem; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.16); border-radius:6px;">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:0.72rem; font-weight:700; color:#94a3b8; margin-bottom:0.25rem;">Branch</label>
+                            <input type="text" id="gh-pub-branch" value="main" class="form-control" style="width:100%; font-size:0.8rem; padding:0.45rem 0.6rem; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.16); border-radius:6px;">
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom:0.85rem;">
+                        <label style="display:block; font-size:0.72rem; font-weight:700; color:#94a3b8; margin-bottom:0.25rem;">GitHub Fine-Grained Personal Access Token (Session-Only, Never Stored Permanently)</label>
+                        <input type="password" id="gh-pub-token" value="${escapeHtml(savedToken)}" placeholder="github_pat_... (Contents: Read & Write on Revenue-Audit)" class="form-control" style="width:100%; font-size:0.8rem; padding:0.45rem 0.6rem; background:#1e293b; color:#fff; border:1px solid rgba(255,255,255,0.16); border-radius:6px;">
+                        <div style="font-size:0.69rem; color:#94a3b8; margin-top:4px;">Token stays only in this browser tab's <code>sessionStorage</code> and is cleared automatically when the tab closes.</div>
+                    </div>
+
+                    <div id="gh-pub-status" style="display:none; padding:0.65rem 0.85rem; border-radius:8px; margin-bottom:0.9rem; font-size:0.78rem;"></div>
+
+                    <div style="display:flex; justify-content:flex-end; gap:0.65rem;">
+                        <button type="button" onclick="document.getElementById('apollo-github-publish-modal').style.display='none'" style="background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.15); color:#cbd5e1; padding:0.5rem 0.95rem; border-radius:8px; font-size:0.8rem; font-weight:600; cursor:pointer;">Cancel</button>
+                        <button type="button" id="gh-pub-submit-btn" onclick="window.executePublishToGitHub()" style="background:linear-gradient(135deg, #6366f1, #4f46e5); border:none; color:#fff; padding:0.5rem 1.15rem; border-radius:8px; font-size:0.8rem; font-weight:800; cursor:pointer;">🚀 Upload to GitHub Folder Now</button>
+                    </div>
+                </div>
+            </div>
+        `;
+    };
+
+    window.executePublishToGitHub = async function() {
+        const built = buildHospitalTariffJsonPayload();
+        if (!built) return;
+        const repo = (document.getElementById('gh-pub-repo')?.value || '').trim();
+        const branch = (document.getElementById('gh-pub-branch')?.value || 'main').trim();
+        const token = (document.getElementById('gh-pub-token')?.value || '').trim();
+        const statusEl = document.getElementById('gh-pub-status');
+        const submitBtn = document.getElementById('gh-pub-submit-btn');
+
+        const setStatus = (msg, type) => {
+            if (!statusEl) return;
+            statusEl.style.display = 'block';
+            const colors = {
+                info: ['rgba(99,102,241,0.16)', 'rgba(99,102,241,0.4)', '#c7d2fe'],
+                success: ['rgba(16,185,129,0.16)', 'rgba(16,185,129,0.45)', '#6ee7b7'],
+                error: ['rgba(239,68,68,0.16)', 'rgba(239,68,68,0.45)', '#fca5a5']
+            };
+            const c = colors[type] || colors.info;
+            statusEl.style.background = c[0];
+            statusEl.style.border = `1px solid ${c[1]}`;
+            statusEl.style.color = c[2];
+            statusEl.innerHTML = msg;
+        };
+
+        if (!repo || !repo.includes('/')) {
+            setStatus('Please enter a valid GitHub repository (e.g. dhanashekharan/Revenue-Audit).', 'error');
+            return;
+        }
+        if (!token) {
+            setStatus('Please enter your GitHub Personal Access Token (Contents: Read & Write).', 'error');
+            return;
+        }
+
+        sessionStorage.setItem('apollo_gh_publish_token', token);
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '⏳ Uploading to GitHub...'; }
+
+        const headers = {
+            'Authorization': `Bearer ${token}`,
+            'Accept': 'application/vnd.github.v3+json',
+            'Content-Type': 'application/json'
+        };
+
+        async function putGitHubFile(filePath, contentStr, commitMsg) {
+            const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+            let existingSha = null;
+            try {
+                const checkRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}`, { headers });
+                if (checkRes.ok) {
+                    const existingJson = await checkRes.json();
+                    existingSha = existingJson.sha || null;
+                }
+            } catch(e) {}
+
+            const bodyObj = {
+                message: commitMsg,
+                content: utf8ToBase64(contentStr),
+                branch: branch
+            };
+            if (existingSha) bodyObj.sha = existingSha;
+
+            const putRes = await fetch(apiUrl, { method: 'PUT', headers, body: JSON.stringify(bodyObj) });
+            const putData = await putRes.json();
+            if (!putRes.ok) {
+                throw new Error(putData.message || `GitHub API returned ${putRes.status}`);
+            }
+            return putData;
+        }
+
+        try {
+            const tariffPath = `tariffs/${built.folderCode}/${built.fname}`;
+            setStatus(`Step 1/2: Uploading <code>${escapeHtml(tariffPath)}</code> (${built.count.toLocaleString('en-IN')} items)...`, 'info');
+            const uploadRes = await putGitHubFile(
+                tariffPath,
+                built.jsonString,
+                `feat(tariff): upload ${built.socName} (${built.socVersion}) for ${built.unitName} (${built.count} items)`
+            );
+
+            // Step 2: Update tariffs/<unit>/manifest.json
+            setStatus(`Step 2/2: Updating <code>tariffs/${escapeHtml(built.folderCode)}/manifest.json</code>...`, 'info');
+            const manifestPath = `tariffs/${built.folderCode}/manifest.json`;
+            let manifestObj = { unit_code: built.folderCode, unit_name: built.unitName, tariffs: [] };
+            try {
+                const mRes = await fetch(`https://api.github.com/repos/${repo}/contents/${manifestPath}?ref=${encodeURIComponent(branch)}`, { headers });
+                if (mRes.ok) {
+                    const mData = await mRes.json();
+                    if (mData && mData.content) {
+                        const decoded = new TextDecoder().decode(Uint8Array.from(atob(mData.content.replace(/\n/g, '')), c => c.charCodeAt(0)));
+                        const parsed = JSON.parse(decoded);
+                        if (parsed && typeof parsed === 'object') manifestObj = parsed;
+                    }
+                }
+            } catch(e) {}
+
+            const filteredTariffs = (Array.isArray(manifestObj.tariffs) ? manifestObj.tariffs : []).filter(t => {
+                const f = typeof t === 'string' ? t : (t && t.file);
+                return f !== built.fname;
+            });
+            filteredTariffs.push({
+                file: built.fname,
+                name: built.socName,
+                version: built.socVersion,
+                unit_code: built.folderCode,
+                unit_name: built.unitName,
+                effective_date: built.socEffDate,
+                total_records: built.count,
+                uploaded_at: new Date().toISOString()
+            });
+            manifestObj.unit_code = built.folderCode;
+            manifestObj.unit_name = built.unitName;
+            manifestObj.tariffs = filteredTariffs;
+
+            await putGitHubFile(
+                manifestPath,
+                JSON.stringify(manifestObj, null, 2),
+                `chore(tariff): register ${built.fname} in tariffs/${built.folderCode}/manifest.json`
+            );
+
+            // Refresh live folder tariffs immediately in this browser too!
+            if (typeof window.loadUnitTariffsFromFolder === 'function') {
+                await window.loadUnitTariffsFromFolder(built.folderCode, true);
+            }
+
+            const commitUrl = (uploadRes && uploadRes.commit && uploadRes.commit.html_url) ? uploadRes.commit.html_url : `https://github.com/${repo}/tree/${branch}/tariffs/${built.folderCode}`;
+            setStatus(`✅ Published <strong>${escapeHtml(built.fname)}</strong> to GitHub! All users in <strong>${escapeHtml(built.unitName)}</strong> will receive it automatically. <a href="${escapeHtml(commitUrl)}" target="_blank" rel="noopener" style="color:#fff; text-decoration:underline;">View on GitHub ↗</a>`, 'success');
+            showToast(`Published ${built.socName} (${built.socVersion}) directly to GitHub tariffs/${built.folderCode}/!`, 'success');
+        } catch(err) {
+            setStatus(`❌ Upload failed: ${escapeHtml(err.message || String(err))}. Check your token permissions (Contents: Read & Write) or use "Download Hospital Tariff JSON" to upload manually.`, 'error');
+        } finally {
+            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = '🚀 Upload to GitHub Folder Now'; }
+        }
+    };
 
     function copySOCJson() {
         if (!socParsedResult) return;
@@ -19343,13 +18963,21 @@ Claims & Billing Assurance Desk
         });
     }
 
+    let _lastTemplateDownloadTs = 0;
+    let _lastExcelExportTs = 0;
+
     function downloadStandardSOCTemplate() {
+        const now = Date.now();
+        if (now - _lastTemplateDownloadTs < 1000) return; // Prevent accidental double download!
+        _lastTemplateDownloadTs = now;
+
         if (typeof XLSX === 'undefined') {
             showToast('Excel library (SheetJS) is loading. Please retry.', 'warning');
             return;
         }
 
-        const activeBedCats = window.getApolloBedCategories();
+        const activeUnitCode = window.getActiveBedCategoryUnitCode();
+        const activeBedCats = window.getApolloBedCategories(activeUnitCode);
         const bedHeaders = activeBedCats.map(c => c.label.toUpperCase());
         const templateHeaders = [
             'SERVICE_CODE',
@@ -19364,7 +18992,7 @@ Claims & Billing Assurance Desk
             'REMARKS'
         ];
 
-        const makeBedVals = (base) => activeBedCats.map((c, idx) => Math.round(base * (1 + idx * 0.08)));
+        const makeBedVals = (base) => activeBedCats.map((c, idx) => Math.round(base * (1 + (idx % 6) * 0.1)));
         const sampleRows = [
             ['CONS001', 'OPD General Consultation', 'CONSULTATION', 'OPD', 500, ...activeBedCats.map(() => 500), 'Per Visit', '2026-04-01', '2027-03-31', 'Standard initial visit'],
             ['LAB1001', 'Complete Blood Count (CBC)', 'PATHOLOGY', 'LABORATORY', 350, ...makeBedVals(350), 'Per Test', '2026-04-01', '2027-03-31', 'Routine hematology'],
@@ -19376,26 +19004,26 @@ Claims & Billing Assurance Desk
         const wsData = [templateHeaders, ...sampleRows];
         const ws = XLSX.utils.aoa_to_sheet(wsData);
 
-        ws['!cols'] = [
-            { wch: 16 },
-            { wch: 32 },
-            { wch: 20 },
-            { wch: 18 },
-            { wch: 16 },
-            { wch: 14 },
-            { wch: 14 },
-            { wch: 30 }
-        ];
+        ws['!cols'] = templateHeaders.map((h, i) => {
+            if (i === 1) return { wch: 34 };
+            if (i === templateHeaders.length - 1) return { wch: 30 };
+            return { wch: Math.max(14, Math.min(26, String(h).length + 3)) };
+        });
 
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Standard_SOC_Template');
+        XLSX.utils.book_append_sheet(wb, ws, 'Unit_SOC_Template');
 
-        const filename = 'Apollo_Standard_SOC_Ingestion_Template.xlsx';
+        const safeUnitSlug = String(activeUnitCode || 'standard').replace(/[^a-zA-Z0-9]+/g, '_');
+        const filename = `Apollo_${safeUnitSlug}_SOC_Template.xlsx`;
         XLSX.writeFile(wb, filename);
-        showToast(`Standard SOC Template downloaded: ${filename}`, 'success');
+        showToast(`Downloaded unit-specific template (${activeBedCats.length} room types): ${filename}`, 'success');
     }
 
     function exportExtractedSOCToExcel() {
+        const now = Date.now();
+        if (now - _lastExcelExportTs < 1000) return; // Prevent accidental double download!
+        _lastExcelExportTs = now;
+
         if (!socParsedResult || !socParsedResult.records || socParsedResult.records.length === 0) {
             showToast('No extracted records available to export. Please parse an SOC file first.', 'warning');
             return;

@@ -912,9 +912,9 @@
         <div class="controls-card" style="background-color: var(--bg-card); border-left: 5px solid var(--accent, #6366f1); margin-bottom: 1.25rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
                 <div>
-                    <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
+                    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.25rem;">
                         <span style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 0.72rem; font-weight: 800; padding: 0.2rem 0.6rem; border-radius: 6px; text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid rgba(99, 102, 241, 0.3);">Enterprise SOC Pipeline</span>
-                        <span style="font-size: 0.72rem; color: var(--text-muted);">Deterministic Rule-Based Engine</span>
+                        <span id="ingester-active-unit-bed-badge" style="background: rgba(16, 185, 129, 0.14); color: #10b981; font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.35);">🏥 Active Unit Room Types Loading...</span>
                     </div>
                     <h3 style="font-size: 1.3rem; font-weight: 800; color: #6366f1; margin: 0 0 0.25rem 0;">Statement of Charges (SOC) Data Ingestion &amp; Transformation Engine</h3>
                     <p style="color: var(--text-muted); font-size: 0.85rem; line-height: 1.4; margin: 0;">
@@ -943,7 +943,8 @@
                 <div class="input-group" style="padding: 0; margin: 0;">
                     <label for="soc-target-unit-select" style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Hospital Unit (Strict Isolation) *</label>
                     <select id="soc-target-unit-select" onchange="if(typeof window.onIngesterUnitChanged==='function') window.onIngesterUnitChanged(this.value)" class="form-control" style="font-size: 0.82rem; padding: 0.45rem 0.65rem; font-weight: 700;">
-                        <option value="chennai_greams">🏥 Apollo Main Hospital, Chennai (Greams Road)</option>
+                        <option value="global">🌐 GLOBAL — All Apollo Hospital Locations (tariffs/global/)</option>
+                        <option value="chennai_greams" selected>🏥 Apollo Main Hospital, Chennai (Greams Road)</option>
                         <option value="excelcare">🏥 Apollo Excelcare Hospital, Guwahati</option>
                         <option value="kolkata">🏥 Apollo Multispeciality Hospitals, Kolkata</option>
                         <option value="international">🌐 Apollo International Cash Hub</option>
@@ -1222,7 +1223,11 @@
                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                             📊 Export Extracted Data (.xlsx)
                         </button>
-                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35);" title="Download canonical JSON ready to upload into tariffs/<hospital_unit>/ on GitHub">
+                        <button id="ingest-btn-publish-github" type="button" onclick="window.openPublishToGitHubModal()" class="export-btn" style="font-weight: 800; padding: 0.55rem 0.75rem; font-size: 0.78rem; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; border: none; display: flex; align-items: center; justify-content: center; gap: 0.4rem; grid-column: span 2; cursor: pointer; box-shadow: 0 3px 10px rgba(99, 102, 241, 0.3);" title="Upload tariff JSON directly into tariffs/<hospital_unit>/ on GitHub from the UI">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            ☁️ Publish Directly to GitHub Folder (tariffs/&lt;unit&gt;/)
+                        </button>
+                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35);" title="Download canonical JSON with Unit, Version & Name ready for tariffs/<hospital_unit>/">
                             📁 Download Hospital Tariff JSON
                         </button>
                         <button id="ingest-btn-copy" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border);">
@@ -4104,15 +4109,15 @@
 </div>
 
 <!-- DATA SCRIPT IMPORT -->
-<script src="config.js?v=2.5.2"></script>
-<script src="unit_bed_categories.js?v=2.5.2"></script>
-<script src="deployed_tariffs.js?v=2.5.2"></script>
-<script src="tariff_data.js?v=2.5.2"></script>
-<script src="revenue_assurance_db.js?v=2.5.2"></script>
-<script src="revenue_assurance_engine.js?v=2.5.2"></script>
-<script src="revenue_assurance_dashboard.js?v=2.5.2"></script>
+<script src="config.js?v=2.5.3"></script>
+<script src="unit_bed_categories.js?v=2.5.3"></script>
+<script src="deployed_tariffs.js?v=2.5.3"></script>
+<script src="tariff_data.js?v=2.5.3"></script>
+<script src="revenue_assurance_db.js?v=2.5.3"></script>
+<script src="revenue_assurance_engine.js?v=2.5.3"></script>
+<script src="revenue_assurance_dashboard.js?v=2.5.3"></script>
 
-<script src="js/app.js?v=2.5.2"></script>
+<script src="js/app.js?v=2.5.3"></script>
 
 <!-- ENTERPRISE FACILITY DIRECTORY & IAM SCRIPT -->
 <script>

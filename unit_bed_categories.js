@@ -1,8 +1,7 @@
 // =========================================================================
 // APOLLO ENTERPRISE UNIT-WISE BED CATEGORY MASTER (v2.5.2)
-// Auto-compiled from official MedMantra BedCategory master.xlsx
-// Each Apollo Hospital Unit has its own isolated bed & ICU categories.
-// Admins can also add, rename, or remove categories directly in the UI.
+// Pure 1-to-1 unit mapping compiled from MedMantra BedCategory master.xlsx
+// Only active billable hospital room/ICU categories per unit (no cross-unit mixing).
 // =========================================================================
 
 window.APOLLO_UNIT_BED_CATEGORIES = {
@@ -304,16 +303,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_deluxe_plus",
       "label": "DELUXE PLUS",
       "code": "DELUXE PLUS",
@@ -432,15 +421,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "STANDARD"
       ]
-    },
+    }
+  ],
+  "apollo_one_mh": [
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DAYCARE",
+      "canonicalField": "opd_rate",
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "DAYCARE"
       ]
     }
   ],
@@ -466,27 +457,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_deluxe",
-      "label": "DELUXE",
-      "code": "DELUXE",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "DELUX",
-        "DELUXE"
-      ]
-    },
-    {
-      "key": "bed_dialysis",
-      "label": "DIALYSIS",
-      "code": "DIALYSIS",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "DIALYSIS"
-      ]
-    },
-    {
       "key": "bed_emergency",
       "label": "EMERGENCY",
       "code": "EMERGENCY",
@@ -503,21 +473,8 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "executive",
       "isIcu": false,
       "aliases": [
+        "EXCUTIVE ROOM",
         "EXECUTIVE ROOM"
-      ]
-    },
-    {
-      "key": "bed_general",
-      "label": "GENERAL",
-      "code": "GENERAL",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "4 SHARING",
-        "GENERAL",
-        "GENERAL WARD",
-        "GW",
-        "STANDARD WARD"
       ]
     },
     {
@@ -637,16 +594,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_ot_complex",
-      "label": "OT COMPLEX",
-      "code": "OT COMPLEX",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "OT COMPLEX"
-      ]
-    },
-    {
       "key": "bed_platinum_suite",
       "label": "PLATINUM SUITE",
       "code": "PLATINUM SUITE",
@@ -697,27 +644,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_super_deluxe",
-      "label": "SUPER DELUXE",
-      "code": "SUPER DELUXE",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "SUPER DELUX",
-        "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_triple_sharing",
-      "label": "TRIPLE SHARING",
-      "code": "TRIPLE SHARING",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRIPLE SHARING"
-      ]
-    },
-    {
       "key": "bed_twin_bed",
       "label": "TWIN BED",
       "code": "TWIN BED",
@@ -725,17 +651,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "TWIN BED"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANS",
-        "TRANSIT"
       ]
     }
   ],
@@ -852,7 +767,7 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     },
     {
       "key": "bed_reception_1",
-      "label": "Reception  1",
+      "label": "Reception 1",
       "code": "Reception  1",
       "canonicalField": null,
       "isIcu": false,
@@ -895,15 +810,164 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "SMART ROOM"
       ]
-    },
+    }
+  ],
+  "bangalore_sarjapur": [
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
+      "key": "bed_cradle",
+      "label": "CRADLE",
+      "code": "CRADLE",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "CRADLE"
+      ]
+    },
+    {
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DAYCARE",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE"
+      ]
+    },
+    {
+      "key": "bed_deluxe",
+      "label": "DELUXE",
+      "code": "DELUXE",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE"
+      ]
+    },
+    {
+      "key": "bed_dialysis",
+      "label": "DIALYSIS",
+      "code": "DIALYSIS",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "DIALYSIS"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "EMERGENCY",
+      "code": "EMERGENCY",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "EMERGENCY"
+      ]
+    },
+    {
+      "key": "bed_executive_room",
+      "label": "EXECUTIVE ROOM",
+      "code": "EXECUTIVE ROOM",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "EXCUTIVE ROOM",
+        "EXECUTIVE ROOM"
+      ]
+    },
+    {
+      "key": "bed_general",
+      "label": "GENERAL",
+      "code": "GENERAL",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU"
+      ]
+    },
+    {
+      "key": "bed_labour_ward",
+      "label": "LABOUR WARD",
+      "code": "LABOUR WARD",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "LABOUR WARD"
+      ]
+    },
+    {
+      "key": "bed_ot_complex",
+      "label": "OT COMPLEX",
+      "code": "OT COMPLEX",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "OT COMPLEX"
+      ]
+    },
+    {
+      "key": "bed_platinum_suite",
+      "label": "PLATINUM SUITE",
+      "code": "PLATINUM SUITE",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "PLATINUM SUITE"
+      ]
+    },
+    {
+      "key": "bed_private",
+      "label": "PRIVATE",
+      "code": "PRIVATE",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE"
+      ]
+    },
+    {
+      "key": "bed_super_deluxe",
+      "label": "SUPER DELUXE",
+      "code": "SUPER DELUXE",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "SUPER DELUX",
+        "SUPER DELUXE"
+      ]
+    },
+    {
+      "key": "bed_triple_sharing",
+      "label": "TRIPLE SHARING",
+      "code": "TRIPLE SHARING",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "TRIPLE SHARING"
+      ]
+    },
+    {
+      "key": "bed_twin_bed",
+      "label": "TWIN BED",
+      "code": "TWIN BED",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "TWIN BED"
       ]
     }
   ],
@@ -1135,17 +1199,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "TWB",
         "TWIN BED"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "TRANS",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANS",
-        "TRANSIT"
-      ]
     }
   ],
   "bhubaneswar": [
@@ -1321,27 +1374,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
-      "key": "bed_covid_icu_ventilator",
-      "label": "COVID  ICU Ventilator",
-      "code": "COVID  ICU Ventilator",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "COVID  ICU VENTILATOR",
-        "COVID ICU VENTILATOR"
-      ]
-    },
-    {
       "key": "bed_covid_general_ward",
       "label": "COVID General Ward",
       "code": "COVID General Ward",
@@ -1349,6 +1381,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "COVID GENERAL WARD"
+      ]
+    },
+    {
+      "key": "bed_covid_icu_ventilator",
+      "label": "COVID ICU Ventilator",
+      "code": "COVID  ICU Ventilator",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "COVID  ICU VENTILATOR",
+        "COVID ICU VENTILATOR"
       ]
     },
     {
@@ -1897,16 +1940,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_cradle_genral",
       "label": "CRADLE-GENRAL",
       "code": "CRADLE",
@@ -1941,27 +1974,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_deluxe",
-      "label": "DELUXE",
-      "code": "DELUXE",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "DELUX",
-        "DELUXE"
-      ]
-    },
-    {
-      "key": "bed_dialysis",
-      "label": "DIALYSIS",
-      "code": "DIALYSIS",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "DIALYSIS"
-      ]
-    },
-    {
       "key": "bed_emergency",
       "label": "EMERGENCY",
       "code": "EMERGENCY",
@@ -1978,21 +1990,8 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "executive",
       "isIcu": false,
       "aliases": [
+        "EXCUTIVE ROOM",
         "EXECUTIVE ROOM"
-      ]
-    },
-    {
-      "key": "bed_general",
-      "label": "GENERAL",
-      "code": "GENERAL",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "4 SHARING",
-        "GENERAL",
-        "GENERAL WARD",
-        "GW",
-        "STANDARD WARD"
       ]
     },
     {
@@ -2112,16 +2111,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_ot_complex",
-      "label": "OT COMPLEX",
-      "code": "OT COMPLEX",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "OT COMPLEX"
-      ]
-    },
-    {
       "key": "bed_platinum_suite",
       "label": "PLATINUM SUITE",
       "code": "PLATINUM SUITE",
@@ -2172,27 +2161,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_super_deluxe",
-      "label": "SUPER DELUXE",
-      "code": "SUPER DELUXE",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "SUPER DELUX",
-        "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_triple_sharing",
-      "label": "TRIPLE SHARING",
-      "code": "TRIPLE SHARING",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRIPLE SHARING"
-      ]
-    },
-    {
       "key": "bed_twin_bed",
       "label": "TWIN BED",
       "code": "TWIN BED",
@@ -2201,31 +2169,9 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "TWIN BED"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANS",
-        "TRANSIT"
-      ]
     }
   ],
   "chennai_children": [
-    {
-      "key": "bed_apollo_suite",
-      "label": "APOLLO SUITE",
-      "code": "ASU",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "APOLLO SUITE",
-        "ASU"
-      ]
-    },
     {
       "key": "bed_daycare",
       "label": "DAYCARE",
@@ -2251,18 +2197,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     {
       "key": "bed_delux",
       "label": "DELUX",
-      "code": "DLX",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "DELUX",
-        "DELUXE",
-        "DLX"
-      ]
-    },
-    {
-      "key": "bed_deluxe",
-      "label": "DELUXE",
       "code": "DLX",
       "canonicalField": "executive",
       "isIcu": false,
@@ -2325,16 +2259,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_labour",
-      "label": "LABOUR",
-      "code": "LABOUR",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "LABOUR"
-      ]
-    },
-    {
       "key": "bed_ldr",
       "label": "LDR",
       "code": "LDR",
@@ -2356,57 +2280,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_nicu_level_1",
-      "label": "NICU LEVEL 1",
-      "code": "NICU LEVEL 1",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "NICU LEVEL 1"
-      ]
-    },
-    {
-      "key": "bed_nicu_level_2",
-      "label": "NICU LEVEL 2",
-      "code": "NICU LEVEL 2",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "NICU LEVEL 2"
-      ]
-    },
-    {
-      "key": "bed_nicu_level_2_and_above",
-      "label": "NICU LEVEL 2 AND ABOVE",
-      "code": "NICU LEVEL 2 AND ABOVE",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "NICU LEVEL 2 AND ABOVE"
-      ]
-    },
-    {
-      "key": "bed_nursery_bed",
-      "label": "NURSERY BED",
-      "code": "NSRY",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "NSRY",
-        "NURSERY BED"
-      ]
-    },
-    {
-      "key": "bed_recovery",
-      "label": "RECOVERY",
-      "code": "RECOVERY",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "RECOVERY"
-      ]
-    },
-    {
       "key": "bed_resucitation_room",
       "label": "RESUCITATION ROOM",
       "code": "RESUCITATION ROOM",
@@ -2417,31 +2290,15 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_semi_private",
-      "label": "SEMI PRIVATE",
-      "code": "SMP",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "2 SHARING",
-        "SEMI PRIVATE",
-        "SEMI-PRIVATE",
-        "SMP",
-        "TWIN",
-        "TWIN SHARING"
-      ]
-    },
-    {
       "key": "bed_single_room",
       "label": "SINGLE ROOM",
-      "code": "SGL",
+      "code": "PRV",
       "canonicalField": "single",
       "isIcu": false,
       "aliases": [
         "PRIVATE",
         "PRIVATE ROOM",
         "PRV",
-        "SGL",
         "SINGLE",
         "SINGLE PRIVATE",
         "SINGLE ROOM"
@@ -2465,8 +2322,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -2481,16 +2341,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_suite",
-      "label": "SUITE",
-      "code": "SUITE",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "SUITE"
-      ]
-    },
-    {
       "key": "bed_super_delux",
       "label": "SUPER DELUX",
       "code": "SUPER DELUX",
@@ -2499,27 +2349,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "SUPER DELUX",
         "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_super_deluxe",
-      "label": "SUPER DELUXE",
-      "code": "SUPER DELUX",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "SUPER DELUX",
-        "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     }
   ],
@@ -2681,8 +2510,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -2717,16 +2549,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUPER DELUX",
         "SUPER DELUXE"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "chennai_greams": [
@@ -2742,47 +2564,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_bmt",
-      "label": "BMT",
-      "code": "BMT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "BMT"
-      ]
-    },
-    {
-      "key": "bed_bmt_special_suite",
-      "label": "BMT SPECIAL SUITE",
-      "code": "BMT SPECIAL SUITE",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "BMT SPECIAL SUITE"
-      ]
-    },
-    {
-      "key": "bed_cath_lab_daycare",
-      "label": "CATH LAB DAYCARE",
-      "code": "CDCB",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "CATH LAB DAYCARE",
-        "CDCB"
-      ]
-    },
-    {
-      "key": "bed_ccu",
-      "label": "CCU",
-      "code": "CCU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "CCU"
-      ]
-    },
-    {
       "key": "bed_covid_isolation_ward",
       "label": "Covid Isolation Ward",
       "code": "Covid Isolation Ward",
@@ -2790,17 +2571,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "COVID ISOLATION WARD"
-      ]
-    },
-    {
-      "key": "bed_daycare",
-      "label": "DAYCARE",
-      "code": "DCB",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "DAYCARE",
-        "DCB"
       ]
     },
     {
@@ -2839,17 +2609,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_excutive_room",
-      "label": "EXCUTIVE ROOM",
-      "code": "EDX",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "EDX",
-        "EXCUTIVE ROOM"
-      ]
-    },
-    {
       "key": "bed_executive_room",
       "label": "EXECUTIVE ROOM",
       "code": "EDX",
@@ -2857,6 +2616,7 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "EDX",
+        "EXCUTIVE ROOM",
         "EXECUTIVE ROOM"
       ]
     },
@@ -2887,74 +2647,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_immuno_hdu_delux",
-      "label": "IMMUNO HDU DELUX",
-      "code": "IHD",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHD",
-        "IMMUNO HDU DELUX",
-        "IMMUNO HDU DELUXE"
-      ]
-    },
-    {
-      "key": "bed_immuno_hdu_private",
-      "label": "IMMUNO HDU PRIVATE",
-      "code": "IHP",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHP",
-        "IMMUNO HDU PRIVATE"
-      ]
-    },
-    {
-      "key": "bed_immuno_hdu_single",
-      "label": "IMMUNO HDU SINGLE",
-      "code": "IHS",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHS",
-        "IMMUNO HDU SINGLE"
-      ]
-    },
-    {
-      "key": "bed_immuno_icu_delux",
-      "label": "IMMUNO ICU DELUX",
-      "code": "IHD",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHD",
-        "IMMUNO ICU DELUX",
-        "IMMUNO ICU DELUXE"
-      ]
-    },
-    {
-      "key": "bed_immuno_icu_private",
-      "label": "IMMUNO ICU PRIVATE",
-      "code": "IHP",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHP",
-        "IMMUNO ICU PRIVATE"
-      ]
-    },
-    {
-      "key": "bed_immuno_icu_single",
-      "label": "IMMUNO ICU SINGLE",
-      "code": "IHS",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "IHS",
-        "IMMUNO ICU SINGLE"
-      ]
-    },
-    {
       "key": "bed_labour_ward",
       "label": "LABOUR WARD",
       "code": "LAB",
@@ -2966,17 +2658,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_nhdu",
-      "label": "NHDU",
-      "code": "NICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "NHDU",
-        "NICU"
-      ]
-    },
-    {
       "key": "bed_nicu",
       "label": "NICU",
       "code": "NICU",
@@ -2984,47 +2665,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": true,
       "aliases": [
         "NICU"
-      ]
-    },
-    {
-      "key": "bed_op_daycare",
-      "label": "OP DAYCARE",
-      "code": "OP DAYCARE",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "OP DAYCARE"
-      ]
-    },
-    {
-      "key": "bed_paediatric",
-      "label": "PAEDIATRIC",
-      "code": "PDT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "PAEDIATRIC",
-        "PDT"
-      ]
-    },
-    {
-      "key": "bed_paediatric_hdu",
-      "label": "PAEDIATRIC HDU",
-      "code": "PAEDIATRIC HDU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "PAEDIATRIC HDU"
-      ]
-    },
-    {
-      "key": "bed_picu",
-      "label": "PICU",
-      "code": "PICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "PICU"
       ]
     },
     {
@@ -3058,42 +2698,7 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "PRESIDENTIAL SUITE",
-        "PRSUI",
-        "PSU"
-      ]
-    },
-    {
-      "key": "bed_private",
-      "label": "PRIVATE",
-      "code": "PVT",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE",
-        "PVT"
-      ]
-    },
-    {
-      "key": "bed_recovery_room",
-      "label": "RECOVERY ROOM",
-      "code": "RR",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "RECOVERY ROOM",
-        "RR"
-      ]
-    },
-    {
-      "key": "bed_semi_delux",
-      "label": "SEMI DELUX",
-      "code": "SDLX",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "SDLX",
-        "SEMI DELUX",
-        "SEMI DELUXE"
+        "PRSUI"
       ]
     },
     {
@@ -3161,36 +2766,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_special_suite",
-      "label": "SPECIAL SUITE",
-      "code": "SPSS",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "SPECIAL SUITE",
-        "SPSS"
-      ]
-    },
-    {
       "key": "bed_standard_bed",
       "label": "STANDARD BED",
       "code": "GW",
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
-      ]
-    },
-    {
-      "key": "bed_standard_bed_ii",
-      "label": "STANDARD BED II",
-      "code": "CHE",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "CHE",
-        "STANDARD BED II"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -3233,52 +2819,18 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "suite",
       "isIcu": false,
       "aliases": [
-        "ASU",
         "SUI",
         "SUITE"
       ]
     },
     {
-      "key": "bed_super_delux",
-      "label": "SUPER DELUX",
-      "code": "SUDLX",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "SUDLX",
-        "SUPER DELUX",
-        "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_surgical_hdu",
-      "label": "SURGICAL HDU",
-      "code": "SURGICAL HDU",
+      "key": "bed_ccu",
+      "label": "CCU",
+      "code": "CCU",
       "canonicalField": "icu",
       "isIcu": true,
       "aliases": [
-        "SURGICAL HDU"
-      ]
-    },
-    {
-      "key": "bed_tracheotomy_ward",
-      "label": "TRACHEOTOMY WARD",
-      "code": "TRACHEOTOMY WARD",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRACHEOTOMY WARD"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT",
-        "TRS"
+        "CCU"
       ]
     },
     {
@@ -3359,13 +2911,12 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     },
     {
       "key": "bed_suite_bariatric",
-      "label": "SUITE  BARIATRIC",
+      "label": "SUITE BARIATRIC",
       "code": "EXEBAR",
       "canonicalField": "suite",
       "isIcu": false,
       "aliases": [
         "EXEBAR",
-        "SUITE  BARIATRIC",
         "SUITE BARIATRIC"
       ]
     },
@@ -3381,6 +2932,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DCB",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE",
+        "DCB"
+      ]
+    },
+    {
       "key": "bed_emergency_daycare",
       "label": "EMERGENCY DAYCARE",
       "code": "EDCB",
@@ -3389,17 +2951,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "EDCB",
         "EMERGENCY DAYCARE"
-      ]
-    },
-    {
-      "key": "bed_free",
-      "label": "FREE",
-      "code": "FR",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "FR",
-        "FREE"
       ]
     },
     {
@@ -3422,6 +2973,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "RADIATION",
         "RAT"
+      ]
+    },
+    {
+      "key": "bed_recovery_room",
+      "label": "RECOVERY ROOM",
+      "code": "RR",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "RECOVERY ROOM",
+        "RR"
       ]
     },
     {
@@ -3506,8 +3068,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -3531,16 +3096,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SPDLX",
         "SUPER DELUX",
         "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -3859,7 +3414,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
-        "STANDARD BED"
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -3892,15 +3451,489 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "TOMO LINACC PT PREPARATION ROOM"
       ]
-    },
+    }
+  ],
+  "chennai_teynampet": [
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
+      "key": "bed_bmt",
+      "label": "BMT",
+      "code": "BMT",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "BMT"
+      ]
+    },
+    {
+      "key": "bed_bmt_special_suite",
+      "label": "BMT SPECIAL SUITE",
+      "code": "BMT SPECIAL SUITE",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "BMT SPECIAL SUITE"
+      ]
+    },
+    {
+      "key": "bed_cath_lab_daycare",
+      "label": "CATH LAB DAYCARE",
+      "code": "CDCB",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "CATH LAB DAYCARE",
+        "CDCB"
+      ]
+    },
+    {
+      "key": "bed_ccu",
+      "label": "CCU",
+      "code": "CCU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "CCU"
+      ]
+    },
+    {
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DCB",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE",
+        "DCB"
+      ]
+    },
+    {
+      "key": "bed_delux",
+      "label": "DELUX",
+      "code": "DLX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE",
+        "DLX"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "EMERGENCY",
+      "code": "EME",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "EME",
+        "EMERGENCY"
+      ]
+    },
+    {
+      "key": "bed_immuno_hdu_delux",
+      "label": "IMMUNO HDU DELUX",
+      "code": "IHD",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHD",
+        "IMMUNO HDU DELUX",
+        "IMMUNO HDU DELUXE"
+      ]
+    },
+    {
+      "key": "bed_immuno_hdu_private",
+      "label": "IMMUNO HDU PRIVATE",
+      "code": "IHP",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHP",
+        "IMMUNO HDU PRIVATE"
+      ]
+    },
+    {
+      "key": "bed_immuno_hdu_single",
+      "label": "IMMUNO HDU SINGLE",
+      "code": "IHS",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHS",
+        "IMMUNO HDU SINGLE"
+      ]
+    },
+    {
+      "key": "bed_immuno_icu_delux",
+      "label": "IMMUNO ICU DELUX",
+      "code": "IHD",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHD",
+        "IMMUNO ICU DELUX",
+        "IMMUNO ICU DELUXE"
+      ]
+    },
+    {
+      "key": "bed_immuno_icu_private",
+      "label": "IMMUNO ICU PRIVATE",
+      "code": "IHP",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHP",
+        "IMMUNO ICU PRIVATE"
+      ]
+    },
+    {
+      "key": "bed_immuno_icu_single",
+      "label": "IMMUNO ICU SINGLE",
+      "code": "IHS",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "IHS",
+        "IMMUNO ICU SINGLE"
+      ]
+    },
+    {
+      "key": "bed_nhdu",
+      "label": "NHDU",
+      "code": "NICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NHDU",
+        "NICU"
+      ]
+    },
+    {
+      "key": "bed_nicu",
+      "label": "NICU",
+      "code": "NICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NICU"
+      ]
+    },
+    {
+      "key": "bed_op_daycare",
+      "label": "OP DAYCARE",
+      "code": "OP DAYCARE",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "OP DAYCARE"
+      ]
+    },
+    {
+      "key": "bed_paediatric",
+      "label": "PAEDIATRIC",
+      "code": "PDT",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "PAEDIATRIC",
+        "PDT"
+      ]
+    },
+    {
+      "key": "bed_paediatric_hdu",
+      "label": "PAEDIATRIC HDU",
+      "code": "PAEDIATRIC HDU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "PAEDIATRIC HDU"
+      ]
+    },
+    {
+      "key": "bed_picu",
+      "label": "PICU",
+      "code": "PICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "PICU"
+      ]
+    },
+    {
+      "key": "bed_presidential_suite",
+      "label": "PRESIDENTIAL SUITE",
+      "code": "PSU",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "PRESIDENTIAL SUITE",
+        "PSU"
+      ]
+    },
+    {
+      "key": "bed_private",
+      "label": "PRIVATE",
+      "code": "PVT",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE",
+        "PVT"
+      ]
+    },
+    {
+      "key": "bed_recovery_room",
+      "label": "RECOVERY ROOM",
+      "code": "RR",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "RECOVERY ROOM",
+        "RR"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "SEMI PRIVATE",
+      "code": "SMP",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "SMP",
+        "TWIN",
+        "TWIN SHARING"
+      ]
+    },
+    {
+      "key": "bed_single_room",
+      "label": "SINGLE ROOM",
+      "code": "PRV",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE",
+        "PRIVATE ROOM",
+        "PRV",
+        "SINGLE",
+        "SINGLE PRIVATE",
+        "SINGLE ROOM"
+      ]
+    },
+    {
+      "key": "bed_special_suite",
+      "label": "SPECIAL SUITE",
+      "code": "SPSS",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "SPECIAL SUITE",
+        "SPSS"
+      ]
+    },
+    {
+      "key": "bed_standard_bed",
+      "label": "STANDARD BED",
+      "code": "GW",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD BED",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_standard_bed_ii",
+      "label": "STANDARD BED II",
+      "code": "CHE",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "CHE",
+        "STANDARD BED II"
+      ]
+    },
+    {
+      "key": "bed_suite",
+      "label": "SUITE",
+      "code": "ASU",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "ASU",
+        "SUITE"
+      ]
+    },
+    {
+      "key": "bed_super_delux",
+      "label": "SUPER DELUX",
+      "code": "SUDLX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "SUDLX",
+        "SUPER DELUX",
+        "SUPER DELUXE"
+      ]
+    },
+    {
+      "key": "bed_surgical_hdu",
+      "label": "SURGICAL HDU",
+      "code": "SURGICAL HDU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "SURGICAL HDU"
+      ]
+    },
+    {
+      "key": "bed_tracheotomy_ward",
+      "label": "TRACHEOTOMY WARD",
+      "code": "TRACHEOTOMY WARD",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "TRACHEOTOMY WARD"
+      ]
+    }
+  ],
+  "chennai_tondiarpet": [
+    {
+      "key": "bed_delux",
+      "label": "DELUX",
+      "code": "DLX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE",
+        "DLX"
+      ]
+    },
+    {
+      "key": "bed_labour_ward",
+      "label": "LABOUR WARD",
+      "code": "LAB",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "LAB",
+        "LABOUR WARD"
+      ]
+    },
+    {
+      "key": "bed_semi_delux",
+      "label": "SEMI DELUX",
+      "code": "SDLX",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "SDLX",
+        "SEMI DELUX",
+        "SEMI DELUXE"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "SEMI PRIVATE",
+      "code": "SMP",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "SMP",
+        "TWIN",
+        "TWIN SHARING"
+      ]
+    },
+    {
+      "key": "bed_single_room",
+      "label": "SINGLE ROOM",
+      "code": "PRV",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE",
+        "PRIVATE ROOM",
+        "PRV",
+        "SINGLE",
+        "SINGLE PRIVATE",
+        "SINGLE ROOM"
+      ]
+    },
+    {
+      "key": "bed_standard_bed",
+      "label": "STANDARD BED",
+      "code": "GW",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD BED",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_standard_double_sharing",
+      "label": "STANDARD DOUBLE SHARING",
+      "code": "TWR",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "STANDARD DOUBLE SHARING",
+        "TWR"
+      ]
+    },
+    {
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU"
+      ]
+    },
+    {
+      "key": "bed_neonatal",
+      "label": "NEONATAL",
+      "code": "NEN",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "NEN",
+        "NEONATAL"
+      ]
+    },
+    {
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DCB",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE",
+        "DCB"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "EMERGENCY",
+      "code": "EME",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "EME",
+        "EMERGENCY"
       ]
     }
   ],
@@ -4179,9 +4212,13 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
         "GW AYA",
         "GW-AYA",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -4207,15 +4244,243 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUI-AYA",
         "SUITE"
       ]
+    }
+  ],
+  "chennai_women_children": [
+    {
+      "key": "bed_apollo_suite",
+      "label": "APOLLO SUITE",
+      "code": "ASU",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "APOLLO SUITE",
+        "ASU"
+      ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
+      "key": "bed_daycare",
+      "label": "DAYCARE",
+      "code": "DCB",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE",
+        "DCB"
+      ]
+    },
+    {
+      "key": "bed_delux",
+      "label": "DELUX",
+      "code": "DLX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE",
+        "DLX"
+      ]
+    },
+    {
+      "key": "bed_deluxe",
+      "label": "DELUXE",
+      "code": "DLX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE",
+        "DLX"
+      ]
+    },
+    {
+      "key": "bed_hdu",
+      "label": "HDU",
+      "code": "HDU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "HDU"
+      ]
+    },
+    {
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU"
+      ]
+    },
+    {
+      "key": "bed_isolation",
+      "label": "ISOLATION",
+      "code": "ISR",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "ISOLATION",
+        "ISR"
+      ]
+    },
+    {
+      "key": "bed_labour",
+      "label": "LABOUR",
+      "code": "LABOUR",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "LABOUR"
+      ]
+    },
+    {
+      "key": "bed_neonatal",
+      "label": "NEONATAL",
+      "code": "NEN",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "NEN",
+        "NEONATAL"
+      ]
+    },
+    {
+      "key": "bed_nicu_level_1",
+      "label": "NICU LEVEL 1",
+      "code": "NICU LEVEL 1",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NICU LEVEL 1"
+      ]
+    },
+    {
+      "key": "bed_nicu_level_2",
+      "label": "NICU LEVEL 2",
+      "code": "NICU LEVEL 2",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NICU LEVEL 2"
+      ]
+    },
+    {
+      "key": "bed_nicu_level_2_and_above",
+      "label": "NICU LEVEL 2 AND ABOVE",
+      "code": "NICU LEVEL 2 AND ABOVE",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NICU LEVEL 2 AND ABOVE"
+      ]
+    },
+    {
+      "key": "bed_nursery_bed",
+      "label": "NURSERY BED",
+      "code": "NSRY",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "NSRY",
+        "NURSERY BED"
+      ]
+    },
+    {
+      "key": "bed_recovery",
+      "label": "RECOVERY",
+      "code": "RECOVERY",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "RECOVERY"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "SEMI PRIVATE",
+      "code": "SMP",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "SMP",
+        "TWIN",
+        "TWIN SHARING"
+      ]
+    },
+    {
+      "key": "bed_single_room",
+      "label": "SINGLE ROOM",
+      "code": "SGL",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE",
+        "PRIVATE ROOM",
+        "SGL",
+        "SINGLE",
+        "SINGLE PRIVATE",
+        "SINGLE ROOM"
+      ]
+    },
+    {
+      "key": "bed_standard_bed",
+      "label": "STANDARD BED",
+      "code": "GW",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD BED",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_standard_double_sharing",
+      "label": "STANDARD DOUBLE SHARING",
+      "code": "TWR",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "STANDARD DOUBLE SHARING",
+        "TWR"
+      ]
+    },
+    {
+      "key": "bed_suite",
+      "label": "SUITE",
+      "code": "SUITE",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "SUITE"
+      ]
+    },
+    {
+      "key": "bed_super_delux",
+      "label": "SUPER DELUX",
+      "code": "SUPER DELUX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "SUPER DELUX",
+        "SUPER DELUXE"
+      ]
+    },
+    {
+      "key": "bed_super_deluxe",
+      "label": "SUPER DELUXE",
+      "code": "SUPER DELUX",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "SUPER DELUX",
+        "SUPER DELUXE"
       ]
     }
   ],
@@ -4322,19 +4587,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "TRS",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT",
-        "TRS"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -4378,16 +4635,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "RECLINER"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -4694,16 +4941,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "TWIN SHARING"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     }
   ],
@@ -5024,16 +5261,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUPER DELUX",
         "SUPER DELUXE"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "hyd_jubilee": [
@@ -5045,26 +5272,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": true,
       "aliases": [
         "ACCU"
-      ]
-    },
-    {
-      "key": "bed_arogyasree_gw",
-      "label": "AROGYASREE GW",
-      "code": "AROGYASREE GW",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "AROGYASREE GW"
-      ]
-    },
-    {
-      "key": "bed_arogyasree_icu",
-      "label": "AROGYASREE ICU",
-      "code": "AROGYASREE ICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "AROGYASREE ICU"
       ]
     },
     {
@@ -5111,16 +5318,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_day_care",
-      "label": "Day Care",
-      "code": "Day Care",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "DAY CARE"
-      ]
-    },
-    {
       "key": "bed_day_care_bed",
       "label": "Day Care Bed",
       "code": "Day Care Bed",
@@ -5131,32 +5328,9 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_deluxe",
-      "label": "Deluxe",
-      "code": "Deluxe",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "4",
-        "DELUX",
-        "DELUXE"
-      ]
-    },
-    {
-      "key": "bed_emergency",
-      "label": "Emergency",
-      "code": "Emergency",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "10",
-        "EMERGENCY"
-      ]
-    },
-    {
       "key": "bed_general",
       "label": "General",
-      "code": "General",
+      "code": "8",
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
@@ -5176,39 +5350,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": true,
       "aliases": [
         "HDU"
-      ]
-    },
-    {
-      "key": "bed_icu",
-      "label": "ICU",
-      "code": "9",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "9",
-        "ICU",
-        "INTENSIVE CARE UNIT"
-      ]
-    },
-    {
-      "key": "bed_id_ward_icu",
-      "label": "ID Ward ICU",
-      "code": "31",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "31",
-        "ID WARD ICU"
-      ]
-    },
-    {
-      "key": "bed_id_ward_sharing",
-      "label": "ID Ward Sharing",
-      "code": "ID Ward Sharing",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "ID WARD SHARING"
       ]
     },
     {
@@ -5234,26 +5375,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premium_presidential_suite_room",
-      "label": "Premium Presidential Suite Room",
-      "code": "Premium Presidential Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "PREMIUM PRESIDENTIAL SUITE ROOM"
-      ]
-    },
-    {
-      "key": "bed_presidential_suite_room",
-      "label": "Presidential Suite Room",
-      "code": "Presidential Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "PRESIDENTIAL SUITE ROOM"
-      ]
-    },
-    {
       "key": "bed_recovery",
       "label": "Recovery",
       "code": "12",
@@ -5265,36 +5386,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_semi_private",
-      "label": "Semi Private",
-      "code": "1",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "1",
-        "2 SHARING",
-        "ICU",
-        "SEMI PRIVATE",
-        "SEMI-PRIVATE",
-        "TWIN",
-        "TWIN SHARING"
-      ]
-    },
-    {
-      "key": "bed_single_room",
-      "label": "Single Room",
-      "code": "Private",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE",
-        "PRIVATE ROOM",
-        "SINGLE",
-        "SINGLE PRIVATE",
-        "SINGLE ROOM"
-      ]
-    },
-    {
       "key": "bed_chemo_gw",
       "label": "Chemo GW",
       "code": "Chemo GW",
@@ -5302,6 +5393,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "CHEMO GW"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "Emergency",
+      "code": "10",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "10",
+        "EMERGENCY"
       ]
     },
     {
@@ -5317,17 +5419,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_private",
-      "label": "Private",
-      "code": "Private",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "2",
-        "PRIVATE"
-      ]
-    },
-    {
       "key": "bed_tracheostomy_sharing_room",
       "label": "Tracheostomy Sharing Room",
       "code": "Tracheostomy Sharing Room",
@@ -5335,6 +5426,21 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "TRACHEOSTOMY SHARING ROOM"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "Semi Private",
+      "code": "1",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "1",
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "TWIN",
+        "TWIN SHARING"
       ]
     },
     {
@@ -5348,35 +5454,25 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premuim_deluxe",
-      "label": "Premuim Deluxe",
-      "code": "Premuim Deluxe",
-      "canonicalField": "executive",
+      "key": "bed_private",
+      "label": "Private",
+      "code": "2",
+      "canonicalField": "single",
       "isIcu": false,
       "aliases": [
-        "PREMUIM DELUX",
-        "PREMUIM DELUXE"
+        "2",
+        "PRIVATE"
       ]
     },
     {
-      "key": "bed_neonatal_icu",
-      "label": "Neonatal ICU",
-      "code": "Neonatal ICU",
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "9",
       "canonicalField": "icu",
       "isIcu": true,
       "aliases": [
-        "NEONATAL ICU"
-      ]
-    },
-    {
-      "key": "bed_suite_room",
-      "label": "Suite Room",
-      "code": "Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "21",
-        "SUITE ROOM"
+        "9",
+        "ICU"
       ]
     },
     {
@@ -5391,23 +5487,15 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premium_suite_room",
-      "label": "Premium Suite Room",
-      "code": "Premium Suite Room",
-      "canonicalField": "suite",
+      "key": "bed_deluxe",
+      "label": "Deluxe",
+      "code": "4",
+      "canonicalField": "executive",
       "isIcu": false,
       "aliases": [
-        "PREMIUM SUITE ROOM"
-      ]
-    },
-    {
-      "key": "bed_pediatric_icu",
-      "label": "Pediatric ICU",
-      "code": "Pediatric ICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "PEDIATRIC ICU"
+        "4",
+        "DELUX",
+        "DELUXE"
       ]
     },
     {
@@ -5419,26 +5507,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "3",
         "ISOLATION"
-      ]
-    },
-    {
-      "key": "bed_recovery_room",
-      "label": "Recovery Room",
-      "code": "Recovery Room",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "RECOVERY ROOM"
-      ]
-    },
-    {
-      "key": "bed_isolation_room",
-      "label": "Isolation Room",
-      "code": "Isolation Room",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "ISOLATION ROOM"
       ]
     },
     {
@@ -5454,36 +5522,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
-      "key": "bed_private_economy",
-      "label": "Private Economy",
-      "code": "Private Economy",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE ECONOMY"
-      ]
-    },
-    {
-      "key": "bed_chemo_recliner_chair",
-      "label": "Chemo Recliner Chair",
-      "code": "Chemo Recliner Chair",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "CHEMO RECLINER CHAIR"
-      ]
-    },
-    {
       "key": "bed_premium_presidential_suite",
       "label": "Premium Presidential Suite",
       "code": "PPS",
@@ -5492,6 +5530,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "PPS",
         "PREMIUM PRESIDENTIAL SUITE"
+      ]
+    },
+    {
+      "key": "bed_suite_room",
+      "label": "Suite Room",
+      "code": "21",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "21",
+        "SUITE ROOM"
       ]
     },
     {
@@ -5544,6 +5593,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "PREMIUM SUPER DELUX",
         "PREMIUM SUPER DELUXE"
+      ]
+    },
+    {
+      "key": "bed_id_ward_icu",
+      "label": "ID Ward ICU",
+      "code": "31",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "31",
+        "ID WARD ICU"
       ]
     },
     {
@@ -5698,15 +5758,199 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "PREMIUM CUBICLES"
       ]
+    }
+  ],
+  "hyderabad_financial_district": [
+    {
+      "key": "bed_general",
+      "label": "General",
+      "code": "General",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD WARD"
+      ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "Intensive care Unit",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU",
+        "INTENSIVE CARE UNIT"
+      ]
+    },
+    {
+      "key": "bed_premium_presidential_suite_room",
+      "label": "Premium Presidential Suite Room",
+      "code": "Premium Presidential Suite Room",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "PREMIUM PRESIDENTIAL SUITE ROOM"
+      ]
+    },
+    {
+      "key": "bed_presidential_suite_room",
+      "label": "Presidential Suite Room",
+      "code": "Presidential Suite Room",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "PRESIDENTIAL SUITE ROOM"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "Semi Private",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "2 SHARING",
+        "ICU",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "TWIN",
+        "TWIN SHARING"
+      ]
+    },
+    {
+      "key": "bed_private",
+      "label": "Private",
+      "code": "Private",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE"
+      ]
+    },
+    {
+      "key": "bed_deluxe",
+      "label": "Deluxe",
+      "code": "Deluxe",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE"
+      ]
+    },
+    {
+      "key": "bed_premuim_deluxe",
+      "label": "Premuim Deluxe",
+      "code": "Premuim Deluxe",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "PREMUIM DELUX",
+        "PREMUIM DELUXE"
+      ]
+    },
+    {
+      "key": "bed_neonatal_icu",
+      "label": "Neonatal ICU",
+      "code": "Neonatal ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "NEONATAL ICU"
+      ]
+    },
+    {
+      "key": "bed_suite_room",
+      "label": "Suite Room",
+      "code": "Suite Room",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "SUITE ROOM"
+      ]
+    },
+    {
+      "key": "bed_premium_suite_room",
+      "label": "Premium Suite Room",
+      "code": "Premium Suite Room",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "PREMIUM SUITE ROOM"
+      ]
+    },
+    {
+      "key": "bed_day_care",
+      "label": "Day Care",
+      "code": "Day Care",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAY CARE"
+      ]
+    },
+    {
+      "key": "bed_pediatric_icu",
+      "label": "Pediatric ICU",
+      "code": "Pediatric ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "PEDIATRIC ICU"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "Emergency",
+      "code": "Emergency",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "EMERGENCY"
+      ]
+    },
+    {
+      "key": "bed_recovery_room",
+      "label": "Recovery Room",
+      "code": "Recovery Room",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "RECOVERY ROOM"
+      ]
+    },
+    {
+      "key": "bed_isolation_room",
+      "label": "Isolation Room",
+      "code": "Isolation Room",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "ISOLATION ROOM"
+      ]
+    },
+    {
+      "key": "bed_private_economy",
+      "label": "Private Economy",
+      "code": "Private Economy",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE ECONOMY"
+      ]
+    },
+    {
+      "key": "bed_chemo_recliner_chair",
+      "label": "Chemo Recliner Chair",
+      "code": "Chemo Recliner Chair",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "CHEMO RECLINER CHAIR"
       ]
     }
   ],
@@ -5810,16 +6054,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "ID WARD ICU"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "hyderabad_jubilee": [
@@ -5831,26 +6065,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": true,
       "aliases": [
         "ACCU"
-      ]
-    },
-    {
-      "key": "bed_arogyasree_gw",
-      "label": "AROGYASREE GW",
-      "code": "AROGYASREE GW",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "AROGYASREE GW"
-      ]
-    },
-    {
-      "key": "bed_arogyasree_icu",
-      "label": "AROGYASREE ICU",
-      "code": "AROGYASREE ICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "AROGYASREE ICU"
       ]
     },
     {
@@ -5897,16 +6111,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_day_care",
-      "label": "Day Care",
-      "code": "Day Care",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "DAY CARE"
-      ]
-    },
-    {
       "key": "bed_day_care_bed",
       "label": "Day Care Bed",
       "code": "Day Care Bed",
@@ -5917,32 +6121,9 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_deluxe",
-      "label": "Deluxe",
-      "code": "Deluxe",
-      "canonicalField": "executive",
-      "isIcu": false,
-      "aliases": [
-        "4",
-        "DELUX",
-        "DELUXE"
-      ]
-    },
-    {
-      "key": "bed_emergency",
-      "label": "Emergency",
-      "code": "Emergency",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "10",
-        "EMERGENCY"
-      ]
-    },
-    {
       "key": "bed_general",
       "label": "General",
-      "code": "General",
+      "code": "8",
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
@@ -5962,39 +6143,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": true,
       "aliases": [
         "HDU"
-      ]
-    },
-    {
-      "key": "bed_icu",
-      "label": "ICU",
-      "code": "9",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "9",
-        "ICU",
-        "INTENSIVE CARE UNIT"
-      ]
-    },
-    {
-      "key": "bed_id_ward_icu",
-      "label": "ID Ward ICU",
-      "code": "31",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "31",
-        "ID WARD ICU"
-      ]
-    },
-    {
-      "key": "bed_id_ward_sharing",
-      "label": "ID Ward Sharing",
-      "code": "ID Ward Sharing",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "ID WARD SHARING"
       ]
     },
     {
@@ -6020,26 +6168,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premium_presidential_suite_room",
-      "label": "Premium Presidential Suite Room",
-      "code": "Premium Presidential Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "PREMIUM PRESIDENTIAL SUITE ROOM"
-      ]
-    },
-    {
-      "key": "bed_presidential_suite_room",
-      "label": "Presidential Suite Room",
-      "code": "Presidential Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "PRESIDENTIAL SUITE ROOM"
-      ]
-    },
-    {
       "key": "bed_recovery",
       "label": "Recovery",
       "code": "12",
@@ -6051,36 +6179,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_semi_private",
-      "label": "Semi Private",
-      "code": "1",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "1",
-        "2 SHARING",
-        "ICU",
-        "SEMI PRIVATE",
-        "SEMI-PRIVATE",
-        "TWIN",
-        "TWIN SHARING"
-      ]
-    },
-    {
-      "key": "bed_single_room",
-      "label": "Single Room",
-      "code": "Private",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE",
-        "PRIVATE ROOM",
-        "SINGLE",
-        "SINGLE PRIVATE",
-        "SINGLE ROOM"
-      ]
-    },
-    {
       "key": "bed_chemo_gw",
       "label": "Chemo GW",
       "code": "Chemo GW",
@@ -6088,6 +6186,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "CHEMO GW"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "Emergency",
+      "code": "10",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "10",
+        "EMERGENCY"
       ]
     },
     {
@@ -6103,17 +6212,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_private",
-      "label": "Private",
-      "code": "Private",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "2",
-        "PRIVATE"
-      ]
-    },
-    {
       "key": "bed_tracheostomy_sharing_room",
       "label": "Tracheostomy Sharing Room",
       "code": "Tracheostomy Sharing Room",
@@ -6121,6 +6219,21 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "TRACHEOSTOMY SHARING ROOM"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "Semi Private",
+      "code": "1",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "1",
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "TWIN",
+        "TWIN SHARING"
       ]
     },
     {
@@ -6134,35 +6247,25 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premuim_deluxe",
-      "label": "Premuim Deluxe",
-      "code": "Premuim Deluxe",
-      "canonicalField": "executive",
+      "key": "bed_private",
+      "label": "Private",
+      "code": "2",
+      "canonicalField": "single",
       "isIcu": false,
       "aliases": [
-        "PREMUIM DELUX",
-        "PREMUIM DELUXE"
+        "2",
+        "PRIVATE"
       ]
     },
     {
-      "key": "bed_neonatal_icu",
-      "label": "Neonatal ICU",
-      "code": "Neonatal ICU",
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "9",
       "canonicalField": "icu",
       "isIcu": true,
       "aliases": [
-        "NEONATAL ICU"
-      ]
-    },
-    {
-      "key": "bed_suite_room",
-      "label": "Suite Room",
-      "code": "Suite Room",
-      "canonicalField": "suite",
-      "isIcu": false,
-      "aliases": [
-        "21",
-        "SUITE ROOM"
+        "9",
+        "ICU"
       ]
     },
     {
@@ -6177,23 +6280,15 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_premium_suite_room",
-      "label": "Premium Suite Room",
-      "code": "Premium Suite Room",
-      "canonicalField": "suite",
+      "key": "bed_deluxe",
+      "label": "Deluxe",
+      "code": "4",
+      "canonicalField": "executive",
       "isIcu": false,
       "aliases": [
-        "PREMIUM SUITE ROOM"
-      ]
-    },
-    {
-      "key": "bed_pediatric_icu",
-      "label": "Pediatric ICU",
-      "code": "Pediatric ICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "PEDIATRIC ICU"
+        "4",
+        "DELUX",
+        "DELUXE"
       ]
     },
     {
@@ -6205,26 +6300,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "3",
         "ISOLATION"
-      ]
-    },
-    {
-      "key": "bed_recovery_room",
-      "label": "Recovery Room",
-      "code": "Recovery Room",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "RECOVERY ROOM"
-      ]
-    },
-    {
-      "key": "bed_isolation_room",
-      "label": "Isolation Room",
-      "code": "Isolation Room",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "ISOLATION ROOM"
       ]
     },
     {
@@ -6240,36 +6315,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
-      "key": "bed_private_economy",
-      "label": "Private Economy",
-      "code": "Private Economy",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE ECONOMY"
-      ]
-    },
-    {
-      "key": "bed_chemo_recliner_chair",
-      "label": "Chemo Recliner Chair",
-      "code": "Chemo Recliner Chair",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "CHEMO RECLINER CHAIR"
-      ]
-    },
-    {
       "key": "bed_premium_presidential_suite",
       "label": "Premium Presidential Suite",
       "code": "PPS",
@@ -6278,6 +6323,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "PPS",
         "PREMIUM PRESIDENTIAL SUITE"
+      ]
+    },
+    {
+      "key": "bed_suite_room",
+      "label": "Suite Room",
+      "code": "21",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "21",
+        "SUITE ROOM"
       ]
     },
     {
@@ -6330,6 +6386,17 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "PREMIUM SUPER DELUX",
         "PREMIUM SUPER DELUXE"
+      ]
+    },
+    {
+      "key": "bed_id_ward_icu",
+      "label": "ID Ward ICU",
+      "code": "31",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "31",
+        "ID WARD ICU"
       ]
     },
     {
@@ -6421,16 +6488,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_recovery",
-      "label": "Recovery",
-      "code": "Recovery",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "RECOVERY"
-      ]
-    },
-    {
       "key": "bed_semi_private",
       "label": "Semi Private",
       "code": "Semi Private",
@@ -6453,16 +6510,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "SPECIAL PREMIUM"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "indore": [
@@ -6484,16 +6531,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "SUIT"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -7022,16 +7059,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUPER DELUX",
         "SUPER DELUXE"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "kakinada": [
@@ -7211,16 +7238,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "SEMI DELUX",
         "SEMI DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -7493,18 +7510,136 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
+      ]
+    }
+  ],
+  "karimnagar": [
+    {
+      "key": "bed_arogyasree_gw",
+      "label": "AROGYASREE GW",
+      "code": "AROGYASREE GW",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "AROGYASREE GW"
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
+      "key": "bed_arogyasree_icu",
+      "label": "AROGYASREE ICU",
+      "code": "AROGYASREE ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "AROGYASREE ICU"
+      ]
+    },
+    {
+      "key": "bed_day_care",
+      "label": "Day Care",
+      "code": "Day Care",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAY CARE"
+      ]
+    },
+    {
+      "key": "bed_deluxe",
+      "label": "Deluxe",
+      "code": "Deluxe",
+      "canonicalField": "executive",
+      "isIcu": false,
+      "aliases": [
+        "DELUX",
+        "DELUXE"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "Emergency",
+      "code": "Emergency",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "EMERGENCY"
+      ]
+    },
+    {
+      "key": "bed_general",
+      "label": "General",
+      "code": "General",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU"
+      ]
+    },
+    {
+      "key": "bed_id_ward_icu",
+      "label": "ID Ward ICU",
+      "code": "ID Ward ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ID WARD ICU"
+      ]
+    },
+    {
+      "key": "bed_id_ward_sharing",
+      "label": "ID Ward Sharing",
+      "code": "ID Ward Sharing",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "ID WARD SHARING"
+      ]
+    },
+    {
+      "key": "bed_semi_private",
+      "label": "Semi Private",
+      "code": "Semi Private",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "2 SHARING",
+        "SEMI PRIVATE",
+        "SEMI-PRIVATE",
+        "TWIN",
+        "TWIN SHARING"
+      ]
+    },
+    {
+      "key": "bed_single_room",
+      "label": "Single Room",
+      "code": "Private",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE",
+        "PRIVATE ROOM",
+        "SINGLE",
+        "SINGLE PRIVATE",
+        "SINGLE ROOM"
       ]
     }
   ],
@@ -7657,8 +7792,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -7681,16 +7819,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "STEP DOWN NICU"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "kolkata": [
@@ -7706,18 +7834,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_cardio_thoracic_and_vascular_surgical_ward_ii",
-      "label": "CARDIO-THORACIC AND  VASCULAR SURGICAL WARD II",
-      "code": "CTVS II",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "CARDIO THORACIC AND VASCULAR SURGICAL WARD II",
-        "CARDIO-THORACIC AND  VASCULAR SURGICAL WARD II",
-        "CTVS II"
-      ]
-    },
-    {
       "key": "bed_cardio_thoracic_and_vascular_surgical_ward_i",
       "label": "CARDIO-THORACIC AND VASCULAR SURGICAL WARD I",
       "code": "CTVS 1",
@@ -7727,6 +7843,18 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "CARDIO THORACIC AND VASCULAR SURGICAL WARD I",
         "CARDIO-THORACIC AND VASCULAR SURGICAL WARD I",
         "CTVS 1"
+      ]
+    },
+    {
+      "key": "bed_cardio_thoracic_and_vascular_surgical_ward_ii",
+      "label": "CARDIO-THORACIC AND VASCULAR SURGICAL WARD II",
+      "code": "CTVS II",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "CARDIO THORACIC AND VASCULAR SURGICAL WARD II",
+        "CARDIO-THORACIC AND VASCULAR SURGICAL WARD II",
+        "CTVS II"
       ]
     },
     {
@@ -7761,17 +7889,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_daycare",
-      "label": "DayCare",
-      "code": "Day Care",
-      "canonicalField": "opd_rate",
-      "isIcu": false,
-      "aliases": [
-        "DAY CARE",
-        "DAYCARE"
-      ]
-    },
-    {
       "key": "bed_deluxe",
       "label": "DELUXE",
       "code": "DLX",
@@ -7785,8 +7902,8 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     },
     {
       "key": "bed_emergency",
-      "label": "Emergency",
-      "code": "Emergency",
+      "label": "EMERGENCY",
+      "code": "EMG",
       "canonicalField": null,
       "isIcu": false,
       "aliases": [
@@ -7957,16 +8074,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_iodine_therapy",
-      "label": "Iodine Therapy",
-      "code": "Iodine Therapy",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "IODINE THERAPY"
-      ]
-    },
-    {
       "key": "bed_isolation",
       "label": "ISOLATION",
       "code": "ISO",
@@ -8124,26 +8231,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_private_room",
-      "label": "Private Room",
-      "code": "Private Room",
-      "canonicalField": "single",
-      "isIcu": false,
-      "aliases": [
-        "PRIVATE ROOM"
-      ]
-    },
-    {
-      "key": "bed_semi_private_bed",
-      "label": "Semi Private Bed",
-      "code": "Semi Private Bed",
-      "canonicalField": "sharing_2",
-      "isIcu": false,
-      "aliases": [
-        "SEMI PRIVATE BED"
-      ]
-    },
-    {
       "key": "bed_semi_private",
       "label": "SEMI-PRIVATE",
       "code": "SP",
@@ -8202,16 +8289,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_sicu",
-      "label": "SICU",
-      "code": "SICU",
-      "canonicalField": "icu",
-      "isIcu": true,
-      "aliases": [
-        "SICU"
-      ]
-    },
-    {
       "key": "bed_standard",
       "label": "STANDARD",
       "code": "STD",
@@ -8220,16 +8297,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "STANDARD",
         "STD"
-      ]
-    },
-    {
-      "key": "bed_standard_bed",
-      "label": "Standard Bed",
-      "code": "Standard Bed",
-      "canonicalField": "sharing_4",
-      "isIcu": false,
-      "aliases": [
-        "STANDARD BED"
       ]
     },
     {
@@ -8256,8 +8323,8 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     },
     {
       "key": "bed_suite",
-      "label": "Suite",
-      "code": "Suite",
+      "label": "SUITE",
+      "code": "SUIT",
       "canonicalField": "suite",
       "isIcu": false,
       "aliases": [
@@ -8275,15 +8342,18 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SICU",
         "SURGICAL ICU"
       ]
-    },
+    }
+  ],
+  "kolkata_daycare_oncology": [
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
+      "key": "bed_daycare",
+      "label": "DayCare",
+      "code": "Day Care",
+      "canonicalField": "opd_rate",
       "isIcu": false,
       "aliases": [
-        "TRANSIT"
+        "DAY CARE",
+        "DAYCARE"
       ]
     }
   ],
@@ -8306,6 +8376,112 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "PRIVATE"
+      ]
+    }
+  ],
+  "kolkata_narendrapur": [
+    {
+      "key": "bed_daycare",
+      "label": "Daycare",
+      "code": "Daycare",
+      "canonicalField": "opd_rate",
+      "isIcu": false,
+      "aliases": [
+        "DAYCARE"
+      ]
+    },
+    {
+      "key": "bed_emergency",
+      "label": "Emergency",
+      "code": "Emergency",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "EMERGENCY"
+      ]
+    },
+    {
+      "key": "bed_hdu",
+      "label": "HDU",
+      "code": "HDU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "HDU"
+      ]
+    },
+    {
+      "key": "bed_icu",
+      "label": "ICU",
+      "code": "ICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "ICU"
+      ]
+    },
+    {
+      "key": "bed_iodine_therapy",
+      "label": "Iodine Therapy",
+      "code": "Iodine Therapy",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "IODINE THERAPY"
+      ]
+    },
+    {
+      "key": "bed_private_room",
+      "label": "Private Room",
+      "code": "Private Room",
+      "canonicalField": "single",
+      "isIcu": false,
+      "aliases": [
+        "PRIVATE ROOM"
+      ]
+    },
+    {
+      "key": "bed_semi_private_bed",
+      "label": "Semi Private Bed",
+      "code": "Semi Private Bed",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
+      "aliases": [
+        "SEMI PRIVATE BED"
+      ]
+    },
+    {
+      "key": "bed_sicu",
+      "label": "SICU",
+      "code": "SICU",
+      "canonicalField": "icu",
+      "isIcu": true,
+      "aliases": [
+        "SICU"
+      ]
+    },
+    {
+      "key": "bed_standard_bed",
+      "label": "Standard Bed",
+      "code": "Standard Bed",
+      "canonicalField": "sharing_4",
+      "isIcu": false,
+      "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
+        "GW",
+        "STANDARD BED",
+        "STANDARD WARD"
+      ]
+    },
+    {
+      "key": "bed_suite",
+      "label": "Suite",
+      "code": "Suite",
+      "canonicalField": "suite",
+      "isIcu": false,
+      "aliases": [
+        "SUITE"
       ]
     }
   ],
@@ -8514,16 +8690,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "aliases": [
         "SUPER DELUX",
         "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -8800,8 +8966,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -8825,17 +8994,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUDLX",
         "SUPER DELUX",
         "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "TRM",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT",
-        "TRM"
       ]
     },
     {
@@ -9071,19 +9229,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "TRM",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT",
-        "TRM"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     }
   ],
@@ -9290,16 +9440,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "STANDARD WARD",
         "STW"
       ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
     }
   ],
   "nashik": [
@@ -9381,16 +9521,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "SUITE ROOM"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -10062,16 +10192,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_triage",
       "label": "TRIAGE",
       "code": "TRIAGE",
@@ -10307,18 +10427,8 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "EDX",
+        "EXCUTIVE ROOM",
         "EXECUTIVE ROOM"
-      ]
-    },
-    {
-      "key": "bed_free",
-      "label": "FREE",
-      "code": "FR",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "FR",
-        "FREE"
       ]
     },
     {
@@ -10488,8 +10598,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -10538,16 +10651,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_transplant_room",
       "label": "TRANSPLANT ROOM",
       "code": "TRR",
@@ -10560,12 +10663,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     },
     {
       "key": "bed_suite_bariatric",
-      "label": "SUITE  BARIATRIC",
+      "label": "SUITE BARIATRIC",
       "code": "SXEBAR",
       "canonicalField": "suite",
       "isIcu": false,
       "aliases": [
-        "SUITE  BARIATRIC",
         "SUITE BARIATRIC",
         "SXEBAR"
       ]
@@ -10777,16 +10879,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_twin_sharing",
       "label": "Twin Sharing",
       "code": "Semi Private",
@@ -10964,16 +11056,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "EMERGENCY"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "TRANSIT",
-      "code": "TRANSIT",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     },
     {
@@ -11237,8 +11319,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "canonicalField": "sharing_4",
       "isIcu": false,
       "aliases": [
+        "4 SHARING",
+        "GENERAL WARD",
         "GW",
-        "STANDARD BED"
+        "STANDARD BED",
+        "STANDARD WARD"
       ]
     },
     {
@@ -11251,17 +11336,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
         "SUDLX",
         "SUPER DELUX",
         "SUPER DELUXE"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "TR1",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TR1",
-        "TRANSIT"
       ]
     },
     {
@@ -11524,16 +11598,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       ]
     },
     {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
-      ]
-    },
-    {
       "key": "bed_cov_ward",
       "label": "COV WARD",
       "code": "COV WARD",
@@ -11655,16 +11719,6 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
       "isIcu": false,
       "aliases": [
         "SUIT ROOM"
-      ]
-    },
-    {
-      "key": "bed_transit",
-      "label": "Transit",
-      "code": "Transit",
-      "canonicalField": null,
-      "isIcu": false,
-      "aliases": [
-        "TRANSIT"
       ]
     }
   ]
