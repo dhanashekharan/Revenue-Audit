@@ -88,6 +88,183 @@
         }
     }
 
+    function extractTariffFYStartYear(nameOrFile, version, effectiveDate, explicitFY) {
+        const tryParse = (str) => {
+            if (!str) return null;
+            const s = String(str).trim();
+            if (!s || s.toLowerCase() === 'auto') return null;
+            // Match 2026-27, 2026_27, FY2026-27, 2025/26
+            let m = s.match(/(?:FY\s*)?(20\d{2})\s*[-_/]\s*(\d{2,4})/i);
+            if (m) return parseInt(m[1], 10);
+            // Match short FY like 26-27, 25-26, 24_25
+            m = s.match(/(?:^|[^0-9])(2[0-9])\s*[-_/]\s*(2[1-9]|3[0-9])(?:$|[^0-9])/);
+            if (m && parseInt(m[2], 10) === parseInt(m[1], 10) + 1) return 2000 + parseInt(m[1], 10);
+            // Match 4-digit year like 2026, v2025, SOC_2024
+            m = s.match(/(?:^|[^0-9])(20[12]\d)(?:$|[^0-9])/);
+            if (m) return parseInt(m[1], 10);
+            return null;
+        };
+        const fromExplicit = tryParse(explicitFY);
+        if (fromExplicit) return fromExplicit;
+        const fromName = tryParse(nameOrFile);
+        if (fromName) return fromName;
+        const fromVer = tryParse(version);
+        if (fromVer) return fromVer;
+        if (effectiveDate) {
+            const dm = String(effectiveDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (dm) {
+                const y = parseInt(dm[1], 10);
+                const mo = parseInt(dm[2], 10);
+                return mo >= 4 ? y : y - 1;
+            }
+        }
+        return null;
+    }
+
+    function formatFYLabel(startYear) {
+        if (!startYear || isNaN(startYear)) return 'Master';
+        const y = parseInt(startYear, 10);
+        return `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
+    }
+
+    function classifyTariffType(nameOrFile, explicitType, legacyVar) {
+        if (explicitType && ['cash_soc', 'standard_soc', 'payer_tpa', 'package'].includes(explicitType)) {
+            return explicitType;
+        }
+        const lv = String(legacyVar || '').toUpperCase();
+        if (lv) {
+            if (lv.includes('CASH')) return 'cash_soc';
+            if (lv.includes('PKG')) return 'package';
+            if (lv === 'TARIFF_DATA' || lv.includes('GIPSA') || lv.includes('HDFC') || lv.includes('IOCL') || lv.includes('OIL_INDIA')) return 'payer_tpa';
+            if (lv.startsWith('TARIFF_')) return 'standard_soc';
+        }
+        const s = String(nameOrFile || '').toLowerCase();
+        if (/\bpackage\b|\bpackages\b|\bpkg\b/.test(s)) return 'package';
+        if (/\bcash\b/.test(s)) return 'cash_soc';
+        if (/(gipsa|niva|bupa|star\s*health|hdfc|ergo|icici|bajaj|medi\s*assist|mediassist|fhpl|vidal|paramount|heritage|raksha|md\s*india|mdindia|care\s*health|aditya\s*birla|sbi\s*general|tata\s*aig|reliance|chola|future\s*generali|iffco|go\s*digit|acko|cghs|echs|esic|iocl|oil\s*india|ongc|ntpc|bhel|sail|railway|\btpa\b|agreed|\bmou\b|corporate|insurance|\bppn\b)/.test(s)) {
+            return 'payer_tpa';
+        }
+        return 'standard_soc';
+    }
+
+    // Expose helpers globally for UI & automated tests
+    window.extractTariffFYStartYear = extractTariffFYStartYear;
+    window.formatFYLabel = formatFYLabel;
+    window.classifyTariffType = classifyTariffType;
+
+    // Build strictly same-hospital cascading fallback chain:
+    // Same FY Cash SOC -> Same FY Standard SOC -> FY-1 Cash SOC -> FY-1 Standard SOC -> FY-2 ...
+    // Works for ALL 49 hospital units AND when auditing a Global tariff (falls back to active hospital's own SOCs!)
+    function buildUnitCascadingFallbackChain(unitCode, startFY, excludeDepId, excludeArray) {
+        if (!unitCode || unitCode === 'all' || unitCode === 'global') return [];
+        const canonicalUnit = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[unitCode]) ? UNIT_FOLDER_ALIASES[unitCode] : unitCode;
+        const candidates = [];
+        const seenKeys = new Set();
+
+        const pushCandidate = (cand) => {
+            if (!cand || !Array.isArray(cand.array) || cand.array.length === 0) return;
+            if (excludeArray && cand.array === excludeArray) return;
+            if (excludeDepId && cand.depId && cand.depId === excludeDepId) return;
+            const dedupKey = cand.depId || cand.legacyKey || (cand.label + '_' + cand.fy);
+            if (seenKeys.has(dedupKey)) return;
+            seenKeys.add(dedupKey);
+            candidates.push(cand);
+        };
+
+        // 1. Dynamic folder / deployed SOCs strictly belonging to this hospital unit (NEVER another hospital, NEVER global, NEVER payer_tpa)
+        const allDeps = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
+        allDeps.forEach(dep => {
+            if (!dep || dep.is_legacy_migrated) return;
+            const depUnit = dep.unit_code || dep.target_scope || '';
+            if (depUnit === 'global' || depUnit === 'all' || dep.target_scope === 'global' || dep.target_scope === 'all') return;
+            const depCanonical = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[depUnit]) ? UNIT_FOLDER_ALIASES[depUnit] : depUnit;
+            const matchesUnit = (depUnit === unitCode)
+                || (depCanonical === canonicalUnit)
+                || (Array.isArray(dep.target_units) && (dep.target_units.includes(unitCode) || dep.target_units.includes(canonicalUnit)));
+            if (!matchesUnit) return;
+
+            const tType = classifyTariffType((dep.soc_name || '') + ' ' + (dep.file_name || ''), dep.tariff_type, dep.legacy_var);
+            if (tType !== 'cash_soc' && tType !== 'standard_soc') return;
+
+            const recs = (window.TARIFF_DEPLOYED_BY_ID && dep.deployment_id && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) || null;
+            if (!Array.isArray(recs) || recs.length === 0) return;
+            const recMap = (window.MAP_DEPLOYED_BY_ID && dep.deployment_id && window.MAP_DEPLOYED_BY_ID[dep.deployment_id]) || buildTariffIndexMap(recs);
+            const fy = extractTariffFYStartYear((dep.soc_name || '') + ' ' + (dep.file_name || ''), dep.version, dep.effective_date || dep.deployed_at, dep.financial_year);
+
+            pushCandidate({
+                depId: dep.deployment_id,
+                label: dep.soc_name || dep.file_name || `${canonicalUnit} SOC`,
+                tariffType: tType,
+                fy: fy,
+                subPriority: 0, // Newly uploaded unit folder SOCs take precedence over legacy within same FY & type
+                resolver: 'dynamic',
+                array: recs,
+                map: recMap
+            });
+        });
+
+        // 2. Migrated built-in unit schedules strictly for their own hospital unit
+        if (canonicalUnit === 'international') {
+            if (typeof TARIFF_CASH_2026 !== 'undefined' && TARIFF_CASH_2026.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_CASH_2026', label: 'International Cash SOC 2026-27', tariffType: 'cash_soc', fy: 2026, subPriority: 1, resolver: 'standard', array: TARIFF_CASH_2026, map: mapCash2026 });
+            }
+            if (typeof TARIFF_CASH_2025 !== 'undefined' && TARIFF_CASH_2025.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_CASH_2025', label: 'International Cash SOC 2025-26', tariffType: 'cash_soc', fy: 2025, subPriority: 1, resolver: 'standard', array: TARIFF_CASH_2025, map: mapCash2025 });
+            }
+            if (typeof TARIFF_2025 !== 'undefined' && TARIFF_2025.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_2025', label: 'International SOC 2025-26', tariffType: 'standard_soc', fy: 2025, subPriority: 1, resolver: 'standard', array: TARIFF_2025, map: map2025 });
+            }
+            if (typeof TARIFF_2024 !== 'undefined' && TARIFF_2024.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_2024', label: 'International SOC 2024-25', tariffType: 'standard_soc', fy: 2024, subPriority: 1, resolver: 'standard', array: TARIFF_2024, map: map2024 });
+            }
+            if (typeof TARIFF_2023_V2 !== 'undefined' && TARIFF_2023_V2.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_2023_V2', label: 'International SOC 2023-24 V2', tariffType: 'standard_soc', fy: 2023, subPriority: 1, resolver: 'standard', array: TARIFF_2023_V2, map: map2023_v2 });
+            }
+            if (typeof TARIFF_2023 !== 'undefined' && TARIFF_2023.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_2023', label: 'International SOC 2023-24', tariffType: 'standard_soc', fy: 2023, subPriority: 2, resolver: 'standard', array: TARIFF_2023, map: map2023 });
+            }
+            if (typeof TARIFF_2021 !== 'undefined' && TARIFF_2021.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_2021', label: 'International SOC 2021-22', tariffType: 'standard_soc', fy: 2021, subPriority: 1, resolver: 'standard', array: TARIFF_2021, map: map2021 });
+            }
+        } else if (canonicalUnit === 'excelcare') {
+            const ecCashArr = (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && TARIFF_EXCELCARE_CASH_2026_27.length > 0)
+                ? TARIFF_EXCELCARE_CASH_2026_27
+                : (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' ? TARIFF_EXCELCARE_CASH_2025 : []);
+            if (ecCashArr && ecCashArr.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_EXCELCARE_CASH_2026_27', label: 'Excelcare Cash SOC 2026-27', tariffType: 'cash_soc', fy: 2026, subPriority: 1, resolver: 'excelcare_cash', array: ecCashArr, map: mapExcelcareCash });
+            }
+            if (typeof TARIFF_EXCELCARE_2025 !== 'undefined' && TARIFF_EXCELCARE_2025.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_EXCELCARE_2025', label: 'Excelcare SOC 2025-26', tariffType: 'standard_soc', fy: 2025, subPriority: 1, resolver: 'standard', array: TARIFF_EXCELCARE_2025, map: mapExcelcare });
+            }
+            if (typeof TARIFF_EXCELCARE_2024 !== 'undefined' && TARIFF_EXCELCARE_2024.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_EXCELCARE_2024', label: 'Excelcare SOC 2024-25', tariffType: 'standard_soc', fy: 2024, subPriority: 1, resolver: 'standard', array: TARIFF_EXCELCARE_2024, map: mapExcelcare2024 });
+            }
+        } else if (canonicalUnit === 'kolkata') {
+            if (typeof TARIFF_KOLKATA_SOC !== 'undefined' && TARIFF_KOLKATA_SOC.length > 0) {
+                pushCandidate({ legacyKey: 'TARIFF_KOLKATA_SOC', label: 'Kolkata Master SOC', tariffType: 'standard_soc', fy: 2023, subPriority: 1, resolver: 'kolkata', array: TARIFF_KOLKATA_SOC, map: mapKolkata });
+            }
+        }
+
+        // Filter to FY <= startFY so auditing an older year (e.g. 2024-25) never pulls a newer inflated 2026-27 rate!
+        let filtered = startFY
+            ? candidates.filter(c => !c.fy || c.fy <= startFY)
+            : candidates;
+
+        // Sort strictly: FY descending -> Cash SOC before Standard SOC -> subPriority ascending
+        filtered.sort((a, b) => {
+            const fyA = a.fy || 0;
+            const fyB = b.fy || 0;
+            if (fyA !== fyB) return fyB - fyA;
+            const typeRankA = a.tariffType === 'cash_soc' ? 0 : 1;
+            const typeRankB = b.tariffType === 'cash_soc' ? 0 : 1;
+            if (typeRankA !== typeRankB) return typeRankA - typeRankB;
+            return (a.subPriority || 0) - (b.subPriority || 0);
+        });
+
+        return filtered;
+    }
+    window.buildUnitCascadingFallbackChain = buildUnitCascadingFallbackChain;
+
     // OneDrive Database Sync API Methods
     async function loadDatabaseFromServer() {
         if (window.sandboxEnvironment) {
@@ -7165,97 +7342,110 @@
                         }
                     }
 
-                    // Fallback lookup: ONLY for legacy Guwahati/Kolkata templates — NEVER fall back to another hospital's rates!
-                    if (expectedTariff === null && !isIgnored && !isUploadedOrDeployedSOC && !isIsolatedUnit) {
-                        let activeYear = "2024"; // default fallback year
-                        if (activeSourceVal === "2025" || activeSourceVal === "2024" || activeSourceVal === "2023" || activeSourceVal === "2021" || activeSourceVal === "soc_2023_v2" || activeSourceVal === "soc_2021_iocl" || activeSourceVal === "2025_cash" || activeSourceVal === "2026_cash") {
-                            activeYear = activeSourceVal === "soc_2023_v2" ? "2023_v2" : (activeSourceVal === "soc_2021_iocl" ? "2021_iocl" : activeSourceVal);
-                        } else if (activeSourceVal === "excelcare_2025" || activeSourceVal === "excelcare_cash_2025" || activeSourceVal === "excelcare_oil_india_2025_27" || activeSourceVal === "socexcelcareoilindia" || activeSourceVal === "excelcare_oil_india" || activeSourceVal === "excelcare_gipsa_2026" || activeSourceVal === "excelcare_soc" || activeSourceVal === "excelcare_soc_cash") {
-                            activeYear = "2025";
-                        } else if (activeSourceVal === "excelcare_2024" || activeSourceVal === "excelcare_soc_2024") {
-                            activeYear = "2024";
+                    // Universal Unit-Wise Cascading FY Fallback (Strictly Same Hospital Only — Never Crosses Hospitals!)
+                    // Applies to ALL 49 hospital units (including Global tariffs -> falls back to active hospital's own Cash/Standard SOCs!)
+                    // Order: Active FY Cash SOC -> Active FY Standard SOC -> FY-1 Cash SOC -> FY-1 Standard SOC -> FY-2 ...
+                    if (expectedTariff === null && !isIgnored) {
+                        // Determine active Financial Year (start year, e.g. 2026 for FY 2026-27)
+                        const activeDepIdForFb = activeSourceVal.startsWith("deployed_") ? activeSourceVal.replace('deployed_', '') : null;
+                        const activeDepObjForFb = activeDepIdForFb
+                            ? ((typeof getAllMergedDeployments === 'function' ? getAllMergedDeployments() : []).find(d => d && d.deployment_id === activeDepIdForFb) || null)
+                            : null;
+
+                        let activeAuditFY = null;
+                        if (activeDepObjForFb) {
+                            activeAuditFY = extractTariffFYStartYear(
+                                (activeDepObjForFb.soc_name || '') + ' ' + (activeDepObjForFb.file_name || ''),
+                                activeDepObjForFb.version,
+                                activeDepObjForFb.effective_date || activeDepObjForFb.deployed_at,
+                                activeDepObjForFb.financial_year
+                            );
+                        } else if (activeSourceVal === "custom_ingested") {
+                            activeAuditFY = extractTariffFYStartYear(
+                                (window.ACTIVE_CUSTOM_INGESTED_TARGET || '') + ' ' + (window.ACTIVE_CUSTOM_INGESTED_NAME || ''),
+                                window.ACTIVE_CUSTOM_INGESTED_VERSION,
+                                null,
+                                window.ACTIVE_CUSTOM_INGESTED_FY
+                            );
                         } else {
-                            if (activeSOC === TARIFF_2025 || activeSOC === TARIFF_EXCELCARE_2025 || activeSOC === TARIFF_EXCELCARE_CASH_2025 || activeSOC === TARIFF_EXCELCARE_OIL_INDIA_2025_27 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) activeYear = "2025";
-                            else if (activeSOC === TARIFF_2024 || activeSOC === TARIFF_EXCELCARE_2024) activeYear = "2024";
-                            else if (activeSOC === TARIFF_2023) activeYear = "2023";
-                            else if (activeSOC === TARIFF_2023_V2) activeYear = "2023_v2";
-                            else if (activeSOC === TARIFF_2021) activeYear = "2021";
-                            else activeYear = "2025"; // default to 2025-26
+                            if (activeSourceVal === "2026_cash" || activeSourceVal === "gipsa" || activeSourceVal === "hdfc_agreed_2026" || activeSourceVal === "excelcare_gipsa_2026" || activeSourceVal === "excelcare_cash_2025" || activeSourceVal === "excelcare_soc_cash") {
+                                activeAuditFY = 2026;
+                            } else if (activeSourceVal === "2025" || activeSourceVal === "2025_cash" || activeSourceVal === "excelcare_2025" || activeSourceVal === "excelcare_soc" || activeSourceVal === "excelcare_oil_india_2025_27" || activeSourceVal === "socexcelcareoilindia" || activeSourceVal === "excelcare_oil_india") {
+                                activeAuditFY = 2025;
+                            } else if (activeSourceVal === "2024" || activeSourceVal === "tpa" || activeSourceVal === "excelcare_2024" || activeSourceVal === "excelcare_soc_2024" || activeSourceVal === "hdfcergo") {
+                                activeAuditFY = 2024;
+                            } else if (activeSourceVal === "2023" || activeSourceVal === "soc_2023_v2" || activeSourceVal === "sockolkata" || activeSourceVal === "pkgkolkata") {
+                                activeAuditFY = 2023;
+                            } else if (activeSourceVal === "2021" || activeSourceVal === "soc_2021_iocl") {
+                                activeAuditFY = 2021;
+                            } else if (activeSOC === TARIFF_EXCELCARE_GIPSA_2026 || activeSOC === TARIFF_EXCELCARE_CASH_2026_27 || activeSOC === TARIFF_CASH_2026) {
+                                activeAuditFY = 2026;
+                            } else if (activeSOC === TARIFF_2025 || activeSOC === TARIFF_EXCELCARE_2025 || activeSOC === TARIFF_EXCELCARE_OIL_INDIA_2025_27 || activeSOC === TARIFF_CASH_2025) {
+                                activeAuditFY = 2025;
+                            } else if (activeSOC === TARIFF_2024 || activeSOC === TARIFF_EXCELCARE_2024) {
+                                activeAuditFY = 2024;
+                            } else if (activeSOC === TARIFF_2023 || activeSOC === TARIFF_2023_V2) {
+                                activeAuditFY = 2023;
+                            } else if (activeSOC === TARIFF_2021 || activeSOC === TARIFF_2021_IOCL) {
+                                activeAuditFY = 2021;
+                            }
+                        }
+                        if (!activeAuditFY) {
+                            const nowDt = new Date();
+                            activeAuditFY = (nowDt.getMonth() + 1) >= 4 ? nowDt.getFullYear() : (nowDt.getFullYear() - 1);
                         }
 
-                        let isKolkata = (activeBU === "kolkata" || activeSourceVal === "sockolkata" || activeSourceVal === "pkgkolkata" || activeSourceVal.toLowerCase().includes("kolkata"));
-                        let isExcelcare = (activeBU === "excelcare" || activeSourceVal.startsWith("excelcare_") || activeSourceVal.startsWith("socexcelcare") || activeSourceVal === "hdfcergo");
-                        
-                        let fallbackSOCArray, fallbackSOCMap;
-                        const unitKey = isExcelcare ? 'excelcare' : (isKolkata ? 'kolkata' : 'international');
-                        const yearNum = activeYear.split('_')[0]; // Extract numeric year (e.g., '2021' from '2021_iocl')
-                        
-                        const cashSoc = getCashSOCForYear(unitKey, yearNum);
-                        if (cashSoc) {
-                            fallbackSOCArray = cashSoc.array;
-                            fallbackSOCMap = cashSoc.map;
-                            activeYear = cashSoc.name;
-                        } else {
-                            // Default to standard SOC of that year if no Cash SOC is uploaded yet
-                            if (isKolkata) {
-                                fallbackSOCArray = TARIFF_KOLKATA_SOC;
-                                fallbackSOCMap = mapKolkata;
-                                activeYear = "Kolkata SOC";
-                            } else if (isExcelcare) {
-                                const use24 = (activeSourceVal === "excelcare_2024" || activeSourceVal === "socexcelcare2024" || activeYear === "2024");
-                                if (use24) {
-                                    fallbackSOCArray = TARIFF_EXCELCARE_2024;
-                                    fallbackSOCMap = mapExcelcare2024;
-                                    activeYear = "Excelcare 2024-25";
-                                } else {
-                                    fallbackSOCArray = TARIFF_EXCELCARE_2025;
-                                    fallbackSOCMap = mapExcelcare;
-                                    activeYear = "Excelcare 2025-26";
+                        // Build the strictly same-hospital cascading fallback chain
+                        const fallbackUnitKey = activeBU || 'international';
+                        const fallbackChain = buildUnitCascadingFallbackChain(fallbackUnitKey, activeAuditFY, activeDepIdForFb, activeSOC);
+                        const checkedFallbackLabels = [];
+
+                        for (const fbCand of fallbackChain) {
+                            checkedFallbackLabels.push(fbCand.label);
+                            let fbMatch = fbCand.map
+                                ? lookupTariffInMap(fbCand.map, serviceIdRaw, serviceId, unpaddedServiceId)
+                                : null;
+                            let fbMatchedByDesc = false;
+
+                            if (!fbMatch && Array.isArray(fbCand.array)) {
+                                const cleanBillName = nameUpper.trim();
+                                const descMatches = fbCand.array.filter(x => {
+                                    const nameVal = (x.name || '').toUpperCase().trim();
+                                    const aliasNameVal = (x.aliasName || '').toUpperCase().trim();
+                                    return nameVal === cleanBillName || (aliasNameVal && aliasNameVal === cleanBillName);
+                                });
+                                if (descMatches.length > 0) {
+                                    fbMatch = descMatches[0];
+                                    fbMatchedByDesc = true;
                                 }
-                            } else {
-                                fallbackSOCArray = TARIFF_2025;
-                                fallbackSOCMap = map2025;
-                                if (activeYear === "2024") { fallbackSOCArray = TARIFF_2024; fallbackSOCMap = map2024; }
-                                else if (activeYear === "2023") { fallbackSOCArray = TARIFF_2023; fallbackSOCMap = map2023; }
-                                else if (activeYear === "2023_v2") { fallbackSOCArray = TARIFF_2023_V2; fallbackSOCMap = map2023_v2; }
-                                else if (activeYear === "2021") { fallbackSOCArray = TARIFF_2021; fallbackSOCMap = map2021; }
-                                else if (activeYear === "2021_iocl") { fallbackSOCArray = TARIFF_2021_IOCL; fallbackSOCMap = map2021_iocl; }
                             }
-                        }
 
-                        let fallbackMatch = fallbackSOCMap ? (fallbackSOCMap[serviceId] || fallbackSOCMap[serviceIdRaw] || (unpaddedServiceId ? fallbackSOCMap[unpaddedServiceId] : null)) : null;
-                        let fallbackMatchedByDesc = false;
-
-                        if (!fallbackMatch) {
-                            const cleanBillName = nameUpper.trim();
-                            const descMatches = fallbackSOCArray.filter(x => {
-                                const nameVal = (x.name || '').toUpperCase().trim();
-                                const aliasNameVal = (x.aliasName || '').toUpperCase().trim();
-                                return nameVal === cleanBillName || (aliasNameVal && aliasNameVal === cleanBillName);
-                            });
-                            if (descMatches.length > 0) {
-                                fallbackMatch = descMatches[0];
-                                fallbackMatchedByDesc = true;
-                            }
-                        }
-
-                        // Try pediatric specialty rate lookup in fallback SOC if not matched by ID/Description
-                        if (!fallbackMatch) {
-                            if (isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw)) {
-                                const pedRate = findPediatricSpecialtyRate(nameUpper, fallbackSOCArray, serviceIdRaw);
+                            if (!fbMatch && isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw)) {
+                                const pedRate = findPediatricSpecialtyRate(nameUpper, fbCand.array, serviceIdRaw);
                                 if (pedRate !== null) {
-                                    fallbackMatch = { rate: pedRate, name: "Pediatric Consultation Fallback" };
-                                    fallbackMatchedByDesc = true;
+                                    fbMatch = { rate: pedRate, name: "Pediatric Consultation Fallback", _directPedRate: true };
+                                    fbMatchedByDesc = true;
                                 }
                             }
-                        }
 
-                        if (fallbackMatch) {
-                            if (isKolkata) {
+                            if (!fbMatch) continue;
+
+                            let resolvedFbRate = null;
+                            let bedNote = '';
+
+                            if (fbMatch._directPedRate) {
+                                resolvedFbRate = fbMatch.rate;
+                            } else if (fbCand.resolver === 'dynamic') {
+                                const dynRes = resolveDynamicSOCRate(fbMatch, isOpAudit, roomCategory, cleanedRoom, fallbackUnitKey);
+                                if (dynRes && dynRes.rate !== null && dynRes.rate !== undefined && !isNaN(dynRes.rate)) {
+                                    resolvedFbRate = dynRes.rate;
+                                    bedNote = dynRes.label ? ` (${dynRes.label})` : '';
+                                }
+                            } else if (fbCand.resolver === 'kolkata') {
                                 let normRoom = roomCategory ? roomCategory.toUpperCase().trim() : "";
-                                if (fallbackMatch.rates && fallbackMatch.rates[normRoom] === undefined) {
+                                if (fbMatch.rates && fbMatch.rates[normRoom] === undefined) {
                                     if (normRoom.includes("STANDARD")) normRoom = "STANDARD";
-                                    else if (normRoom.includes("SEMI") || normRoom.includes("SEMI-PRIVATE") || normRoom.includes("SEMI PRIVATE")) normRoom = "SEMI-PRIVATE";
+                                    else if (normRoom.includes("SEMI")) normRoom = "SEMI-PRIVATE";
                                     else if (normRoom.includes("PRIVATE DELUXE")) normRoom = "PRIVATE DELUXE";
                                     else if (normRoom.includes("DELUXE")) normRoom = "DELUXE";
                                     else if (normRoom.includes("PRIVATE")) normRoom = "PRIVATE";
@@ -7265,46 +7455,51 @@
                                     else if (normRoom.includes("ISOLATION")) normRoom = "ISOLATION";
                                     else if (normRoom.includes("STROKE")) normRoom = "STROKE WARD";
                                 }
-
-                                if (fallbackMatch.rates) {
-                                    if (fallbackMatch.rates[normRoom] !== undefined) {
-                                        expectedTariff = fallbackMatch.rates[normRoom];
+                                if (fbMatch.rates) {
+                                    if (fbMatch.rates[normRoom] !== undefined) {
+                                        resolvedFbRate = fbMatch.rates[normRoom];
+                                        bedNote = normRoom ? ` (${normRoom})` : '';
                                     } else {
                                         let foundRate = null;
-                                        for (const key in fallbackMatch.rates) {
-                                            if (normRoom.includes(key) || key.includes(normRoom)) {
-                                                foundRate = fallbackMatch.rates[key];
+                                        for (const key in fbMatch.rates) {
+                                            if (normRoom && (normRoom.includes(key) || key.includes(normRoom))) {
+                                                foundRate = fbMatch.rates[key];
+                                                bedNote = ` (${key})`;
                                                 break;
                                             }
                                         }
-                                        expectedTariff = (foundRate !== null) ? foundRate : (fallbackMatch.rates["STANDARD"] !== undefined ? fallbackMatch.rates["STANDARD"] : null);
+                                        resolvedFbRate = (foundRate !== null) ? foundRate : (fbMatch.rates["STANDARD"] !== undefined ? fbMatch.rates["STANDARD"] : null);
                                     }
-                                } else {
-                                    expectedTariff = null;
                                 }
-                            } else if (fallbackSOCMap === mapExcelcareCash || fallbackSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && fallbackSOCArray === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && fallbackSOCArray === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && fallbackSOCArray === TARIFF_EXCELCARE_GIPSA_2026)) {
-                                expectedTariff = resolveExcelcareCashRate(fallbackMatch, isOpAudit, roomCategory, cleanedRoom);
-                                if (expectedTariff !== null) {
-                                    const socLabel = (fallbackSOCMap === mapExcelcareGipsa2026 || fallbackSOCArray === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
-                                    explanation += isOpAudit ? ` Resolved ${socLabel} fallback OPD rate.` : ` Resolved ${socLabel} fallback (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
-                                }
+                            } else if (fbCand.resolver === 'excelcare_cash') {
+                                resolvedFbRate = resolveExcelcareCashRate(fbMatch, isOpAudit, roomCategory, cleanedRoom);
+                                bedNote = isOpAudit ? ' (OPD)' : ` (${cleanedRoom || roomCategory || 'Standard'})`;
                             } else {
-                                if (fallbackMatch.rates) {
+                                if (fbMatch.rates) {
                                     const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
-                                    expectedTariff = fallbackMatch.rates[mappedCat];
-                                    if (expectedTariff === undefined || expectedTariff === null) {
-                                        expectedTariff = fallbackMatch.rate;
+                                    resolvedFbRate = fbMatch.rates[mappedCat];
+                                    if (resolvedFbRate === undefined || resolvedFbRate === null) {
+                                        resolvedFbRate = fbMatch.rate;
                                     } else {
-                                        explanation += ` Resolved IOCL room-specific rate (${mappedCat}).`;
+                                        bedNote = ` (${mappedCat})`;
                                     }
                                 } else {
-                                    expectedTariff = fallbackMatch.rate;
+                                    resolvedFbRate = fbMatch.rate;
                                 }
                             }
-                            status = "Matching"; // reset status from Not Found
-                            explanation += ` Not found in Template; fetched ₹${expectedTariff} from ${activeYear} SOC` + (fallbackMatchedByDesc ? ` (Matched by Description: ${fallbackMatch.name})` : "") + ".";
-                        } else {
-                            // As a final fallback, check the 2026 GIPSA/TPA Master database (TARIFF_DATA)
+
+                            if (resolvedFbRate !== null && resolvedFbRate !== undefined && !isNaN(Number(resolvedFbRate))) {
+                                expectedTariff = Number(resolvedFbRate);
+                                status = "Matching";
+                                const fyTag = fbCand.fy ? `FY ${formatFYLabel(fbCand.fy)}` : 'Unit Fallback';
+                                const typeTag = fbCand.tariffType === 'cash_soc' ? 'Cash SOC' : 'SOC';
+                                explanation += ` Not found in primary tariff; fetched ₹${expectedTariff}${bedNote} from ${fbCand.label} [${fyTag} ${typeTag} Fallback` + (fbMatchedByDesc ? ` · Matched by Description: ${fbMatch.name}` : '') + `].`;
+                                break;
+                            }
+                        }
+
+                        // Final legacy master fallback STRICTLY for Guwahati International (never for Chennai, Excelcare, Kolkata, or other units!)
+                        if (expectedTariff === null && fallbackUnitKey === 'international' && !isUploadedOrDeployedSOC && typeof TARIFF_DATA !== 'undefined' && TARIFF_DATA.length > 0 && activeSOC !== TARIFF_DATA) {
                             let masterMatch = map2026 ? (map2026[serviceId] || map2026[serviceIdRaw] || (unpaddedServiceId ? map2026[unpaddedServiceId] : null)) : null;
                             let masterMatchedByDesc = false;
                             if (!masterMatch) {
@@ -7319,23 +7514,20 @@
                                     masterMatchedByDesc = true;
                                 }
                             }
-
-                            // If it's a pediatric consultation without an exact doctor/service match in Master, bypass generic fallback
-                            if (isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw) && !masterMatch) {
-                                status = "Not Found in Master";
-                                explanation += ` Service not found in Template or ${activeYear} SOC. Fallback to 2026 GIPSA Master bypassed.`;
-                            } else if (masterMatch) {
-                                expectedTariff = isGipsa ? masterMatch.gipsa_rate : masterMatch.tpa_rate;
-                                if (expectedTariff !== null && expectedTariff !== undefined) {
+                            if (masterMatch && !(isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw) && !masterMatch)) {
+                                const mRate = isGipsa ? masterMatch.gipsa_rate : masterMatch.tpa_rate;
+                                if (mRate !== null && mRate !== undefined) {
+                                    expectedTariff = mRate;
                                     status = "Matching";
-                                    explanation += ` Not found in Template or ${activeYear} SOC; fetched ₹${expectedTariff} from 2026 Master (TPA/GIPSA)` + (masterMatchedByDesc ? ` (Matched by Description: ${masterMatch.name})` : "") + ".";
-                                } else {
-                                    status = "Not Found in Master";
-                                    explanation += ` Service Code found in 2026 Master but has no valid rate.`;
+                                    explanation += ` Not found in primary tariff or fallback SOCs; fetched ₹${expectedTariff} from Guwahati 2026 Master (TPA/GIPSA)` + (masterMatchedByDesc ? ` (Matched by Description: ${masterMatch.name})` : "") + ".";
                                 }
-                            } else {
-                                status = "Not Found in Master";
-                                explanation += ` Service Code not found in Template or ${activeYear} SOC.`;
+                            }
+                        }
+
+                        if (expectedTariff === null) {
+                            status = "Not Found in Master";
+                            if (checkedFallbackLabels.length > 0) {
+                                explanation += ` Not found in primary tariff or same-unit fallback chain (${checkedFallbackLabels.slice(0, 4).join(' → ')}${checkedFallbackLabels.length > 4 ? ' → …' : ''}).`;
                             }
                         }
                     }
@@ -14961,6 +15153,8 @@
                                 name: typeof entry === 'object' ? entry.name : null,
                                 version: typeof entry === 'object' ? entry.version : null,
                                 effective_date: typeof entry === 'object' ? entry.effective_date : null,
+                                tariff_type: typeof entry === 'object' ? entry.tariff_type : null,
+                                financial_year: typeof entry === 'object' ? entry.financial_year : null,
                                 legacy_var: typeof entry === 'object' ? entry.legacy_var : null,
                                 legacy_aliases: typeof entry === 'object' ? entry.legacy_aliases : null,
                                 url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`
@@ -15090,6 +15284,8 @@
                     file_name: `tariffs/${folderCode}/${entry.file}`,
                     version: version,
                     effective_date: effDate,
+                    tariff_type: meta.tariff_type || entry.tariff_type || null,
+                    financial_year: meta.financial_year || entry.financial_year || null,
                     unit_code: folderCode,
                     unit_name: meta.unit_name || (isGlobalFolder ? 'All Apollo Hospital Locations (Global)' : folderCode),
                     target_scope: isGlobalFolder ? 'global' : unitCode,
@@ -18895,6 +19091,17 @@ Claims & Billing Assurance Desk
             || new Date().toISOString().split('T')[0];
         const currency = document.getElementById('soc-currency-select')?.value || 'INR';
         const rateUnit = document.getElementById('soc-unit-select')?.value || 'Per Quantity';
+        const rawTariffType = document.getElementById('soc-tariff-type-select')?.value || 'auto';
+        const rawFY = document.getElementById('soc-fy-select')?.value || 'auto';
+        const detectedFYStart = (typeof window.extractTariffFYStartYear === 'function')
+            ? window.extractTariffFYStartYear(socName + ' ' + (socActiveFile ? socActiveFile.name : ''), socVersion, socEffDate, rawFY)
+            : null;
+        const resolvedFY = (rawFY && rawFY !== 'auto')
+            ? rawFY
+            : (detectedFYStart && typeof window.formatFYLabel === 'function' ? window.formatFYLabel(detectedFYStart) : '');
+        const resolvedTariffType = (typeof window.classifyTariffType === 'function')
+            ? window.classifyTariffType(socName + ' ' + (socActiveFile ? socActiveFile.name : ''), rawTariffType === 'auto' ? null : rawTariffType, null)
+            : (rawTariffType === 'auto' ? 'standard_soc' : rawTariffType);
         const recs = socParsedResult.valid_records || socParsedResult.records || [];
 
         const detectedBeds = new Set();
@@ -18956,6 +19163,8 @@ Claims & Billing Assurance Desk
                 target_tariff_name: socName,
                 version: socVersion,
                 effective_date: socEffDate,
+                tariff_type: resolvedTariffType,
+                financial_year: resolvedFY || null,
                 currency: currency,
                 rate_unit: rateUnit,
                 github_folder: `tariffs/${folderCode}/`,
@@ -18971,7 +19180,7 @@ Claims & Billing Assurance Desk
         const slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
         const fname = `${slugify(folderCode)}__${slugify(socName) || 'soc'}__${slugify(socVersion) || 'v1'}__${socEffDate}.json`;
         const jsonString = compactRecords.length > 500 ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
-        return { folderCode, unitName: payload.metadata.unit_name, socName, socVersion, socEffDate, fname, payload, jsonString, count: compactRecords.length };
+        return { folderCode, unitName: payload.metadata.unit_name, socName, socVersion, socEffDate, tariffType: resolvedTariffType, financialYear: resolvedFY || null, fname, payload, jsonString, count: compactRecords.length };
     }
 
     function downloadSOCJson() {
@@ -19178,6 +19387,8 @@ Claims & Billing Assurance Desk
                 file: built.fname,
                 name: built.socName,
                 version: built.socVersion,
+                tariff_type: built.tariffType || 'standard_soc',
+                financial_year: built.financialYear || null,
                 unit_code: built.folderCode,
                 unit_name: built.unitName,
                 effective_date: built.socEffDate,

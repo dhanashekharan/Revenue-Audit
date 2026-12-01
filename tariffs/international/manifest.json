@@ -11,7 +11,9 @@
       "effective_date": "2026-04-01",
       "records": 5557,
       "legacy_var": "TARIFF_DATA",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "payer_tpa",
+      "financial_year": "2026-27"
     },
     {
       "file": "international__soc_2025__v2025__2025-04-01.json",
@@ -20,7 +22,9 @@
       "effective_date": "2025-04-01",
       "records": 5522,
       "legacy_var": "TARIFF_2025",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2025-26"
     },
     {
       "file": "international__soc_2024__v2024__2024-04-01.json",
@@ -29,7 +33,9 @@
       "effective_date": "2024-04-01",
       "records": 5571,
       "legacy_var": "TARIFF_2024",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2024-25"
     },
     {
       "file": "international__soc_2023__v2023__2023-04-01.json",
@@ -38,7 +44,9 @@
       "effective_date": "2023-04-01",
       "records": 6048,
       "legacy_var": "TARIFF_2023",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2023-24"
     },
     {
       "file": "international__soc_2023_v2__v2023.2__2023-04-01.json",
@@ -47,7 +55,9 @@
       "effective_date": "2023-04-01",
       "records": 6289,
       "legacy_var": "TARIFF_2023_V2",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2023-24"
     },
     {
       "file": "international__soc_2021__v2021__2021-04-01.json",
@@ -56,7 +66,9 @@
       "effective_date": "2021-04-01",
       "records": 4063,
       "legacy_var": "TARIFF_2021",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2021-22"
     },
     {
       "file": "international__iocl_2021__v2021__2021-04-01.json",
@@ -65,7 +77,9 @@
       "effective_date": "2021-04-01",
       "records": 4280,
       "legacy_var": "TARIFF_2021_IOCL",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "payer_tpa",
+      "financial_year": "2021-22"
     },
     {
       "file": "international__cash_2025__v2025__2025-11-01.json",
@@ -74,7 +88,9 @@
       "effective_date": "2025-11-01",
       "records": 2757,
       "legacy_var": "TARIFF_CASH_2025",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "cash_soc",
+      "financial_year": "2025-26"
     },
     {
       "file": "international__cash_2026__v2026__2026-04-01.json",
@@ -83,7 +99,9 @@
       "effective_date": "2026-04-01",
       "records": 1376,
       "legacy_var": "TARIFF_CASH_2026",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "cash_soc",
+      "financial_year": "2026-27"
     },
     {
       "file": "international__hdfc_ergo_agreed_2026__v2026__2026-04-01.json",
@@ -92,7 +110,9 @@
       "effective_date": "2026-04-01",
       "records": 4152,
       "legacy_var": "TARIFF_HDFC_ERGO_AGREED_2026",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "payer_tpa",
+      "financial_year": "2026-27"
     }
   ]
 }

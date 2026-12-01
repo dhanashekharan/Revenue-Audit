@@ -11,7 +11,9 @@
       "effective_date": "2025-04-01",
       "records": 6647,
       "legacy_var": "TARIFF_KOLKATA_SOC",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "standard_soc",
+      "financial_year": "2023-24"
     },
     {
       "file": "kolkata__packages_master__v2025__2025-04-01.json",
@@ -20,7 +22,9 @@
       "effective_date": "2025-04-01",
       "records": 142,
       "legacy_var": "TARIFF_KOLKATA_PKG",
-      "legacy_aliases": []
+      "legacy_aliases": [],
+      "tariff_type": "package",
+      "financial_year": "2023-24"
     }
   ]
 }
