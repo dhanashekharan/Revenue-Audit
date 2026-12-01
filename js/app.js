@@ -960,8 +960,28 @@
         updateDatabaseDashboard();
     }
 
-    // Build Unified Tariffs on startup for Master Explorer
+    // Build Unified Tariffs on startup & after on-demand unit folder hydration
     function buildUnifiedTariffs() {
+        // Reset maps before rebuilding so incremental folder loads never duplicate or go stale
+        map2026 = {};
+        map2021 = {};
+        map2021_iocl = {};
+        map2023 = {};
+        map2023_v2 = {};
+        map2024 = {};
+        map2025 = {};
+        mapExcelcare = {};
+        mapExcelcareCash = {};
+        mapCash2025 = {};
+        mapCash2026 = {};
+        mapExcelcare2024 = {};
+        mapExcelcareGipsa2026 = {};
+        mapExcelcareOilIndia2025_27 = {};
+        mapKolkata = {};
+        mapKolkataHdfc = {};
+        mapHdfc = {};
+        mapHdfcAgreed2026 = {};
+
         // Build maps safely using safeForEach
         safeForEach(TARIFF_DATA, item => { map2026[item.id] = item; });
         
@@ -1147,6 +1167,20 @@
             });
         });
     }
+
+    window.rebuildUnifiedTariffsAndUI = function() {
+        try {
+            buildUnifiedTariffs();
+            if (typeof calculateMetrics === 'function') calculateMetrics();
+            if (typeof populateDropdowns === 'function') populateDropdowns();
+            if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
+            if (typeof updateTabBadges === 'function') updateTabBadges();
+            if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+            if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+        } catch (e) {
+            console.warn('[Apollo Tariffs] UI rebuild warning:', e);
+        }
+    };
 
     // App Initialization
     function init() {
@@ -1944,6 +1978,14 @@
         });
 
         masterBuSelect.addEventListener('change', () => {
+            const selectedBu = masterBuSelect.value;
+            if (typeof window.loadUnitTariffsFromFolder === 'function') {
+                if (selectedBu === 'all') {
+                    Promise.all(['international', 'excelcare', 'kolkata'].map(u => window.loadUnitTariffsFromFolder(u)));
+                } else if (selectedBu) {
+                    window.loadUnitTariffsFromFolder(selectedBu);
+                }
+            }
             updateMasterSourceOptions();
             currentPage = 1;
             applyFiltersAndSort();
@@ -3439,6 +3481,7 @@
         const deployments = getAllMergedDeployments();
         return deployments.filter(dep => {
             if (!dep) return false;
+            if (dep.is_legacy_migrated) return false;
             if (unitCode === 'all') return true;
             if (dep.target_scope === unitCode) return true;
             if (dep.unit_code === unitCode) return true;
@@ -5307,6 +5350,17 @@
 
         // Display spinner inside run button
         btnRunAudit.disabled = true;
+        btnRunAudit.innerHTML = '<span class="spinner"></span> Loading Hospital Tariffs...';
+
+        // Guarantee active hospital folder tariffs + global tariffs are hydrated before auditing
+        if (typeof window.loadUnitTariffsFromFolder === 'function') {
+            const activeAuditUnit = (auditBuSelect && auditBuSelect.value) || window.currentUserUnit || '';
+            const folderPromises = [window.loadUnitTariffsFromFolder('global')];
+            if (activeAuditUnit && activeAuditUnit !== 'all' && activeAuditUnit !== 'global') {
+                folderPromises.push(window.loadUnitTariffsFromFolder(activeAuditUnit));
+            }
+            try { await Promise.all(folderPromises); } catch (e) { console.warn('[Apollo Tariffs] Folder preload warning:', e); }
+        }
         btnRunAudit.innerHTML = '<span class="spinner"></span> Reading Excel...';
 
         rawBillData = [];
@@ -14718,18 +14772,24 @@
         window.loadUnitTariffsFromFolder('global');
         const initialUnit = (window.currentUserUnit && window.currentUserUnit !== 'all')
             ? window.currentUserUnit
-            : (document.getElementById('audit-bu-select')?.value || 'chennai_greams');
+            : (document.getElementById('audit-bu-select')?.value || '');
         if (initialUnit && initialUnit !== 'all' && initialUnit !== 'global') {
             window.loadUnitTariffsFromFolder(initialUnit);
+        }
+        // If Admin ('all') opens Tariff Explorer with 'All Hospital Units', hydrate core migrated folders in background
+        if ((!window.currentUserUnit || window.currentUserUnit === 'all') && document.getElementById('master-bu-select')?.value === 'all') {
+            Promise.all(['international', 'excelcare', 'kolkata'].map(u => window.loadUnitTariffsFromFolder(u)));
         }
     };
 
     // Map config.js short aliases -> canonical tariffs/ folder names
     const UNIT_FOLDER_ALIASES = {
         'hyd_jubilee': 'hyderabad_jubilee',
-        'blr_bannerghatta': 'bangalore_bannerghatta'
+        'blr_bannerghatta': 'bangalore_bannerghatta',
+        'guwahati': 'international'
     };
     window._loadedTariffFolders = window._loadedTariffFolders || {};
+    window._loadingTariffFolderPromises = window._loadingTariffFolderPromises || {};
 
     window.loadUnitTariffsFromFolder = async function(unitCode, forceReload = false) {
         if (!unitCode || unitCode === 'all') return [];
@@ -14737,151 +14797,210 @@
         if (!forceReload && window._loadedTariffFolders[folderCode]) {
             return window._loadedTariffFolders[folderCode];
         }
+        if (!forceReload && window._loadingTariffFolderPromises[folderCode]) {
+            return window._loadingTariffFolderPromises[folderCode];
+        }
 
-        const fileEntries = [];
-        const seenFiles = new Set();
+        const loaderPromise = (async () => {
+            const fileEntries = [];
+            const seenFiles = new Set();
 
-        // Source A: Local Python server directory listing (if running run_server.py)
-        try {
-            const res = await fetch(`/api/tariffs/list?unit=${encodeURIComponent(folderCode)}&_t=${Date.now()}`, { cache: 'no-store' });
-            if (res.ok) {
-                const data = await res.json();
-                if (data && Array.isArray(data.files)) {
-                    data.files.forEach(fname => {
-                        if (fname && fname.endsWith('.json') && fname.toLowerCase() !== 'manifest.json' && !seenFiles.has(fname)) {
-                            seenFiles.add(fname);
-                            fileEntries.push({ file: fname, url: `tariffs/${folderCode}/${encodeURIComponent(fname)}` });
-                        }
-                    });
-                }
-            }
-        } catch(e) {}
-
-        // Source B: Static manifest.json inside tariffs/<unit_code>/manifest.json
-        try {
-            const mRes = await fetch(`tariffs/${folderCode}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
-            if (mRes.ok) {
-                const manifest = await mRes.json();
-                const list = Array.isArray(manifest.tariffs) ? manifest.tariffs : [];
-                list.forEach(entry => {
-                    const fname = typeof entry === 'string' ? entry : (entry && entry.file);
-                    if (fname && fname.endsWith('.json') && !seenFiles.has(fname)) {
-                        seenFiles.add(fname);
-                        fileEntries.push({
-                            file: fname,
-                            name: typeof entry === 'object' ? entry.name : null,
-                            version: typeof entry === 'object' ? entry.version : null,
-                            effective_date: typeof entry === 'object' ? entry.effective_date : null,
-                            url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`
+            // Source A: Local Python server directory listing (if running run_server.py)
+            try {
+                const res = await fetch(`/api/tariffs/list?unit=${encodeURIComponent(folderCode)}&_t=${Date.now()}`, { cache: 'no-store' });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.files)) {
+                        data.files.forEach(fname => {
+                            if (fname && fname.endsWith('.json') && fname.toLowerCase() !== 'manifest.json' && !seenFiles.has(fname)) {
+                                seenFiles.add(fname);
+                                fileEntries.push({ file: fname, url: `tariffs/${folderCode}/${encodeURIComponent(fname)}` });
+                            }
                         });
                     }
-                });
-            }
-        } catch(e) {}
+                }
+            } catch(e) {}
 
-        // Source C: Auto-discover ANY .json file dropped into tariffs/<unit_code>/ on GitHub (zero manual manifest editing!)
-        try {
-            const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
-            const ghUrl = `https://api.github.com/repos/${ghRepo}/contents/tariffs/${encodeURIComponent(folderCode)}`;
-            const ghRes = await fetch(ghUrl, { headers: { 'Accept': 'application/vnd.github.v3+json' } });
-            if (ghRes.ok) {
-                const items = await ghRes.json();
-                if (Array.isArray(items)) {
-                    items.forEach(it => {
-                        if (it && it.type === 'file' && it.name && it.name.toLowerCase().endsWith('.json') && it.name.toLowerCase() !== 'manifest.json') {
-                            if (!seenFiles.has(it.name)) {
-                                seenFiles.add(it.name);
-                                fileEntries.push({
-                                    file: it.name,
-                                    url: `tariffs/${folderCode}/${encodeURIComponent(it.name)}`,
-                                    fallbackRawUrl: it.download_url || null
-                                });
-                            }
+            // Source B: Static manifest.json inside tariffs/<unit_code>/manifest.json
+            try {
+                const mRes = await fetch(`tariffs/${folderCode}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
+                if (mRes.ok) {
+                    const manifest = await mRes.json();
+                    const list = Array.isArray(manifest.tariffs) ? manifest.tariffs : [];
+                    list.forEach(entry => {
+                        const fname = typeof entry === 'string' ? entry : (entry && entry.file);
+                        if (fname && fname.endsWith('.json') && !seenFiles.has(fname)) {
+                            seenFiles.add(fname);
+                            fileEntries.push({
+                                file: fname,
+                                name: typeof entry === 'object' ? entry.name : null,
+                                version: typeof entry === 'object' ? entry.version : null,
+                                effective_date: typeof entry === 'object' ? entry.effective_date : null,
+                                legacy_var: typeof entry === 'object' ? entry.legacy_var : null,
+                                legacy_aliases: typeof entry === 'object' ? entry.legacy_aliases : null,
+                                url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`
+                            });
                         }
                     });
                 }
-            }
-        } catch(e) {}
-
-        const loadedDeps = [];
-        window.APOLLO_FOLDER_DEPLOYMENTS = window.APOLLO_FOLDER_DEPLOYMENTS || {};
-
-        for (const entry of fileEntries) {
-            let payload = null;
-            try {
-                const r1 = await fetch(entry.url + '?_t=' + Date.now(), { cache: 'no-store' });
-                if (r1.ok) payload = await r1.json();
             } catch(e) {}
-            if (!payload && entry.fallbackRawUrl) {
+
+            // Source C: Auto-discover ANY .json file dropped into tariffs/<unit_code>/ on GitHub (zero manual manifest editing!)
+            try {
+                const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+                const ghUrl = `https://api.github.com/repos/${ghRepo}/contents/tariffs/${encodeURIComponent(folderCode)}`;
+                const ghRes = await fetch(ghUrl, { headers: { 'Accept': 'application/vnd.github.v3+json' } });
+                if (ghRes.ok) {
+                    const items = await ghRes.json();
+                    if (Array.isArray(items)) {
+                        items.forEach(it => {
+                            if (it && it.type === 'file' && it.name && it.name.toLowerCase().endsWith('.json') && it.name.toLowerCase() !== 'manifest.json') {
+                                if (!seenFiles.has(it.name)) {
+                                    seenFiles.add(it.name);
+                                    fileEntries.push({
+                                        file: it.name,
+                                        url: `tariffs/${folderCode}/${encodeURIComponent(it.name)}`,
+                                        fallbackRawUrl: it.download_url || null
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+            } catch(e) {}
+
+            const loadedDeps = [];
+            let hydratedLegacy = false;
+            window.APOLLO_FOLDER_DEPLOYMENTS = window.APOLLO_FOLDER_DEPLOYMENTS || {};
+
+            // Fetch all JSONs for this unit folder in parallel for fast on-demand hydration
+            const fetchedItems = await Promise.all(fileEntries.map(async (entry) => {
+                let payload = null;
                 try {
-                    const r2 = await fetch(entry.fallbackRawUrl, { cache: 'no-store' });
-                    if (r2.ok) payload = await r2.json();
+                    const r1 = await fetch(entry.url + '?_t=' + Date.now(), { cache: 'no-store' });
+                    if (r1.ok) payload = await r1.json();
                 } catch(e) {}
-            }
-            if (!payload) continue;
+                if (!payload && entry.fallbackRawUrl) {
+                    try {
+                        const r2 = await fetch(entry.fallbackRawUrl, { cache: 'no-store' });
+                        if (r2.ok) payload = await r2.json();
+                    } catch(e) {}
+                }
+                return { entry, payload };
+            }));
 
-            const rawRecs = Array.isArray(payload)
-                ? payload
-                : (Array.isArray(payload.records) ? payload.records
-                    : (Array.isArray(payload.soc_records) ? payload.soc_records : []));
-            if (!rawRecs || rawRecs.length === 0) continue;
+            for (const { entry, payload } of fetchedItems) {
+                if (!payload) continue;
 
-            const meta = (!Array.isArray(payload) && payload.metadata) ? payload.metadata : {};
-            const socName = entry.name || meta.target_tariff_name || meta.soc_name || entry.file.replace(/\.json$/i, '').replace(/[_-]+/g, ' ');
-            const version = entry.version || meta.version || 'v1';
-            const effDate = entry.effective_date || meta.effective_date || meta.extracted_at || new Date().toISOString().split('T')[0];
-            const depId = 'FOLDER_' + folderCode.toUpperCase() + '_' + entry.file.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
+                const rawRecs = Array.isArray(payload)
+                    ? payload
+                    : (Array.isArray(payload.records) ? payload.records
+                        : (Array.isArray(payload.soc_records) ? payload.soc_records : []));
+                if (!rawRecs || rawRecs.length === 0) continue;
 
-            const normRecs = rawRecs.map(rec => {
-                const idVal = String(rec.id || rec.code || rec.service_code || '').trim();
-                const nameVal = String(rec.name || rec.description || '').trim();
-                const ratesObj = (rec.rates && typeof rec.rates === 'object') ? rec.rates : {};
-                const firstMapRate = Object.values(ratesObj).find(v => typeof v === 'number' && !isNaN(v));
-                return {
-                    ...rec,
-                    id: idVal,
-                    code: idVal,
-                    name: nameVal,
-                    rate: rec.rate ?? rec.standard_rate ?? rec.sharing_4 ?? rec.single ?? rec.icu ?? rec.opd_rate ?? firstMapRate ?? null,
-                    standard_rate: rec.standard_rate ?? rec.rate ?? null,
-                    rates: ratesObj,
-                    unit_code: unitCode,
-                    source: socName,
-                    is_soc_imported: true
+                const meta = (!Array.isArray(payload) && payload.metadata) ? payload.metadata : {};
+                const socName = entry.name || meta.target_tariff_name || meta.soc_name || entry.file.replace(/\.json$/i, '').replace(/[_-]+/g, ' ');
+                const version = entry.version || meta.version || 'v1';
+                const effDate = entry.effective_date || meta.effective_date || meta.extracted_at || new Date().toISOString().split('T')[0];
+                const depId = 'FOLDER_' + folderCode.toUpperCase() + '_' + entry.file.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
+                const legacyVar = meta.legacy_var || entry.legacy_var || null;
+                const legacyAliases = Array.isArray(meta.legacy_aliases) ? meta.legacy_aliases : (Array.isArray(entry.legacy_aliases) ? entry.legacy_aliases : []);
+
+                const isGlobalFolder = (folderCode === 'global');
+
+                // Hydrate migrated built-in unit schedules directly into their global variables (100% backward compatible!)
+                if (legacyVar) {
+                    window[legacyVar] = rawRecs;
+                    legacyAliases.forEach(aliasName => {
+                        if (aliasName) window[aliasName] = rawRecs;
+                    });
+                    hydratedLegacy = true;
+
+                    const depObj = {
+                        deployment_id: depId,
+                        soc_name: socName,
+                        file_name: `tariffs/${folderCode}/${entry.file}`,
+                        version: version,
+                        effective_date: effDate,
+                        unit_code: folderCode,
+                        unit_name: meta.unit_name || folderCode,
+                        target_scope: folderCode,
+                        target_scope_title: `📁 tariffs/${folderCode}/`,
+                        target_units: Array.from(new Set([unitCode, folderCode])),
+                        total_records: rawRecs.length,
+                        deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
+                        deployed_at: effDate,
+                        status: 'ACTIVE_DEPLOYED',
+                        from_folder: true,
+                        is_legacy_migrated: true,
+                        legacy_var: legacyVar
+                    };
+                    window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
+                    loadedDeps.push(depObj);
+                    continue;
+                }
+
+                const normRecs = rawRecs.map(rec => {
+                    const idVal = String(rec.id || rec.code || rec.service_code || '').trim();
+                    const nameVal = String(rec.name || rec.description || '').trim();
+                    const ratesObj = (rec.rates && typeof rec.rates === 'object') ? rec.rates : {};
+                    const firstMapRate = Object.values(ratesObj).find(v => typeof v === 'number' && !isNaN(v));
+                    return {
+                        ...rec,
+                        id: idVal,
+                        code: idVal,
+                        name: nameVal,
+                        rate: rec.rate ?? rec.standard_rate ?? rec.sharing_4 ?? rec.single ?? rec.icu ?? rec.opd_rate ?? firstMapRate ?? null,
+                        standard_rate: rec.standard_rate ?? rec.rate ?? null,
+                        rates: ratesObj,
+                        unit_code: unitCode,
+                        source: socName,
+                        is_soc_imported: true
+                    };
+                });
+
+                const depObj = {
+                    deployment_id: depId,
+                    soc_name: isGlobalFolder ? `🌐 ${socName}` : socName,
+                    file_name: `tariffs/${folderCode}/${entry.file}`,
+                    version: version,
+                    effective_date: effDate,
+                    unit_code: folderCode,
+                    unit_name: meta.unit_name || (isGlobalFolder ? 'All Apollo Hospital Locations (Global)' : folderCode),
+                    target_scope: isGlobalFolder ? 'global' : unitCode,
+                    target_scope_title: isGlobalFolder ? '🌐 Global — All Locations (tariffs/global/)' : `📁 tariffs/${folderCode}/`,
+                    target_units: isGlobalFolder ? ['global'] : Array.from(new Set([unitCode, folderCode])),
+                    total_records: normRecs.length,
+                    deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
+                    deployed_at: effDate,
+                    status: 'ACTIVE_DEPLOYED',
+                    from_folder: true
                 };
-            });
 
-            const isGlobalFolder = (folderCode === 'global');
-            const depObj = {
-                deployment_id: depId,
-                soc_name: isGlobalFolder ? `🌐 ${socName}` : socName,
-                file_name: `tariffs/${folderCode}/${entry.file}`,
-                version: version,
-                effective_date: effDate,
-                unit_code: folderCode,
-                unit_name: meta.unit_name || (isGlobalFolder ? 'All Apollo Hospital Locations (Global)' : folderCode),
-                target_scope: isGlobalFolder ? 'global' : unitCode,
-                target_scope_title: isGlobalFolder ? '🌐 Global — All Locations (tariffs/global/)' : `📁 tariffs/${folderCode}/`,
-                target_units: isGlobalFolder ? ['global'] : Array.from(new Set([unitCode, folderCode])),
-                total_records: normRecs.length,
-                deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
-                deployed_at: effDate,
-                status: 'ACTIVE_DEPLOYED',
-                from_folder: true
-            };
+                bindDeployedRecordsToMemory(depObj, normRecs);
+                window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
+                loadedDeps.push(depObj);
+            }
 
-            bindDeployedRecordsToMemory(depObj, normRecs);
-            window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
-            loadedDeps.push(depObj);
+            window._loadedTariffFolders[folderCode] = loadedDeps;
+            if (hydratedLegacy && typeof window.rebuildUnifiedTariffsAndUI === 'function') {
+                window.rebuildUnifiedTariffsAndUI();
+            } else if (loadedDeps.length > 0) {
+                if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+                if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+            }
+            if (loadedDeps.length > 0) {
+                console.log(`[Apollo Tariffs] Loaded ${loadedDeps.length} tariff JSON(s) from tariffs/${folderCode}/`);
+            }
+            return loadedDeps;
+        })();
+
+        window._loadingTariffFolderPromises[folderCode] = loaderPromise;
+        try {
+            return await loaderPromise;
+        } finally {
+            delete window._loadingTariffFolderPromises[folderCode];
         }
-
-        window._loadedTariffFolders[folderCode] = loadedDeps;
-        if (loadedDeps.length > 0) {
-            if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
-            if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
-            console.log(`[Apollo Tariffs] Loaded ${loadedDeps.length} tariff JSON(s) from tariffs/${folderCode}/`);
-        }
-        return loadedDeps;
     };
 
     window.syncUnitDropdowns = function() {
@@ -15074,6 +15193,17 @@
             console.error('TARIFF_HDFC_ERGO_AGREED_2026 is not defined.');
             const tbody = document.getElementById('hdfc-table-body');
             if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--danger); padding: 2rem; font-weight: 700;">HDFC Ergo agreed database not loaded. Make sure compilation is run.</td></tr>';
+            return;
+        }
+
+        if (TARIFF_HDFC_ERGO_AGREED_2026.length === 0 && !window._hdfcLazyLoading && typeof window.loadUnitTariffsFromFolder === 'function') {
+            window._hdfcLazyLoading = true;
+            const tbody = document.getElementById('hdfc-table-body');
+            if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">Loading HDFC ERGO Agreed 2026 schedule from hospital tariff folder...</td></tr>';
+            window.loadUnitTariffsFromFolder('excelcare').then(() => {
+                window._hdfcLazyLoading = false;
+                if (TARIFF_HDFC_ERGO_AGREED_2026.length > 0) renderHdfcBoard();
+            }).catch(() => { window._hdfcLazyLoading = false; });
             return;
         }
 

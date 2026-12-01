@@ -1,5 +1,98 @@
 {
   "unit_code": "international",
-  "unit_name": "Apollo International Patient Cash Hub",
-  "tariffs": []
+  "unit_name": "Apollo Hospitals Guwahati (International)",
+  "folder": "tariffs/international/",
+  "updated_at": "2026-12-01T16:35:33.547Z",
+  "tariffs": [
+    {
+      "file": "international__gipsa_2026_deluxe_ip_2024__v2026__2026-04-01.json",
+      "name": "Apollo Guwahati GIPSA 2026 & Deluxe IP 2024 Master SOC",
+      "version": "v2026",
+      "effective_date": "2026-04-01",
+      "records": 5557,
+      "legacy_var": "TARIFF_DATA",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__soc_2025__v2025__2025-04-01.json",
+      "name": "Apollo Guwahati SOC 2025-26",
+      "version": "v2025",
+      "effective_date": "2025-04-01",
+      "records": 5522,
+      "legacy_var": "TARIFF_2025",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__soc_2024__v2024__2024-04-01.json",
+      "name": "Apollo Guwahati SOC 2024-25",
+      "version": "v2024",
+      "effective_date": "2024-04-01",
+      "records": 5571,
+      "legacy_var": "TARIFF_2024",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__soc_2023__v2023__2023-04-01.json",
+      "name": "Apollo Guwahati SOC 2023-24",
+      "version": "v2023",
+      "effective_date": "2023-04-01",
+      "records": 6048,
+      "legacy_var": "TARIFF_2023",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__soc_2023_v2__v2023.2__2023-04-01.json",
+      "name": "Apollo Guwahati SOC 2023-24 V2",
+      "version": "v2023.2",
+      "effective_date": "2023-04-01",
+      "records": 6289,
+      "legacy_var": "TARIFF_2023_V2",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__soc_2021__v2021__2021-04-01.json",
+      "name": "Apollo Guwahati SOC 2021-22",
+      "version": "v2021",
+      "effective_date": "2021-04-01",
+      "records": 4063,
+      "legacy_var": "TARIFF_2021",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__iocl_2021__v2021__2021-04-01.json",
+      "name": "Apollo Guwahati IOCL SOC 2021-22",
+      "version": "v2021",
+      "effective_date": "2021-04-01",
+      "records": 4280,
+      "legacy_var": "TARIFF_2021_IOCL",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__cash_2025__v2025__2025-11-01.json",
+      "name": "Apollo Guwahati OP Cash Tariff 2025-26",
+      "version": "v2025",
+      "effective_date": "2025-11-01",
+      "records": 2757,
+      "legacy_var": "TARIFF_CASH_2025",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__cash_2026__v2026__2026-04-01.json",
+      "name": "Apollo Guwahati OP Cash Tariff 2026-27",
+      "version": "v2026",
+      "effective_date": "2026-04-01",
+      "records": 1376,
+      "legacy_var": "TARIFF_CASH_2026",
+      "legacy_aliases": []
+    },
+    {
+      "file": "international__hdfc_ergo_agreed_2026__v2026__2026-04-01.json",
+      "name": "HDFC ERGO Centrally Agreed Tariff 2026 (Guwahati International)",
+      "version": "v2026",
+      "effective_date": "2026-04-01",
+      "records": 4152,
+      "legacy_var": "TARIFF_HDFC_ERGO_AGREED_2026",
+      "legacy_aliases": []
+    }
+  ]
 }
