@@ -56,8 +56,8 @@ window.APOLLO_CONFIG = {
         {
           "email": "siddhant_surana@apollohospitals.com",
           "name": "Siddhant Surana",
-          "unit": "excelcare",
-          "role": "Auditor"
+          "unit": "all",
+          "role": "Administrator"
         },
         {
           "email": "approver.excelcare@apollohospitals.com",
