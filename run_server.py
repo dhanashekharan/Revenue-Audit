@@ -437,8 +437,16 @@ class DatabaseSyncHandler(SimpleHTTPRequestHandler):
                 unit_dir = os.path.join('tariffs', unit)
                 os.makedirs(unit_dir, exist_ok=True)
                 target_path = os.path.join(unit_dir, fname)
+                row_count = 0
+                if isinstance(payload, dict):
+                    row_count = len(payload.get('rows') or payload.get('records') or [])
+                elif isinstance(payload, list):
+                    row_count = len(payload)
                 with open(target_path, 'w', encoding='utf-8') as f:
-                    json.dump(payload, f, indent=2)
+                    if row_count > 500:
+                        json.dump(payload, f, separators=(',', ':'))
+                    else:
+                        json.dump(payload, f, indent=2)
                 # Keep manifest.json synced
                 mpath = os.path.join(unit_dir, 'manifest.json')
                 manifest = {"unit_code": unit, "tariffs": []}
@@ -454,6 +462,9 @@ class DatabaseSyncHandler(SimpleHTTPRequestHandler):
                     "file": fname,
                     "name": meta.get('target_tariff_name', fname[:-5]),
                     "version": meta.get('version', 'v1'),
+                    "tariff_type": meta.get('tariff_type', 'standard_soc'),
+                    "financial_year": meta.get('financial_year'),
+                    "total_records": meta.get('total_records', row_count),
                     "effective_date": meta.get('effective_date', '')
                 })
                 manifest['tariffs'] = tariffs_list
