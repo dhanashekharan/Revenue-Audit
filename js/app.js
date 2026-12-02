@@ -19417,11 +19417,12 @@ Claims & Billing Assurance Desk
             extracted_at: new Date().toISOString()
         };
 
-        // For > 5,000 rows (e.g. 20k-60k+ line SOCs), encode in ultra-compact v2.7-tabular format (~68% smaller!)
-        // For <= 5,000 rows, keep human-readable v2.5.2 object JSON format. Both decode identically via expandTariffPayloadRecords().
+        // For > 200 rows, encode in ultra-compact v2.7-tabular format (~60-70% smaller!) with 1 row per line
+        // so GitHub's web uploader & secret scanner process the file in seconds instead of stalling on a single 1M+ char line.
+        // Both v2.7-tabular and v2.5.2 decode identically via expandTariffPayloadRecords().
         let payload;
         let storageFormat = 'object';
-        if (compactRecords.length > 5000) {
+        if (compactRecords.length > 200) {
             storageFormat = 'tabular';
             const scalarCandidateCols = ['id', 'name', 'department', 'category', 'standard_rate', 'opd_rate', 'sharing_4', 'sharing_2', 'single', 'executive', 'suite', 'icu', 'unit', 'is_time_based', 'time_unit', 'effective_from', 'effective_to'];
             const presentScalars = [];
@@ -19481,7 +19482,19 @@ Claims & Billing Assurance Desk
 
         const slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
         const fname = `${slugify(folderCode)}__${slugify(socName) || 'soc'}__${slugify(socVersion) || 'v1'}__${socEffDate}.json`;
-        const jsonString = compactRecords.length > 500 ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
+        let jsonString;
+        if (storageFormat === 'tabular') {
+            const rowLines = payload.rows.map(r => JSON.stringify(r)).join(',\n');
+            jsonString =
+                '{\n' +
+                '"schema_version":' + JSON.stringify(payload.schema_version) + ',\n' +
+                '"metadata":' + JSON.stringify(payload.metadata) + ',\n' +
+                '"columns":' + JSON.stringify(payload.columns) + ',\n' +
+                '"bed_columns":' + JSON.stringify(payload.bed_columns) + ',\n' +
+                '"rows":[\n' + rowLines + '\n]\n}';
+        } else {
+            jsonString = JSON.stringify(payload, null, 2);
+        }
         return { folderCode, unitName: metadataObj.unit_name, socName, socVersion, socEffDate, tariffType: resolvedTariffType, financialYear: resolvedFY || null, storageFormat, fname, payload, jsonString, count: compactRecords.length };
     }
 
