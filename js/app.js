@@ -3878,12 +3878,16 @@
 
     function updateValidationSourceOptions() {
         const bu = auditBuSelect.value;
+        const folderKey = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[bu]) ? UNIT_FOLDER_ALIASES[bu] : bu;
         if (bu && bu !== 'all' && typeof window.loadUnitTariffsFromFolder === 'function') {
-            const folderKey = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[bu]) ? UNIT_FOLDER_ALIASES[bu] : bu;
-            if (!window._loadedTariffFolders || !window._loadedTariffFolders[folderKey]) {
-                window.loadUnitTariffsFromFolder(bu);
+            const cachedList = window._loadedTariffFolders && window._loadedTariffFolders[folderKey];
+            const lastCheckedTs = (window._loadedTariffFolderTs && window._loadedTariffFolderTs[folderKey]) || 0;
+            const needsLoad = !cachedList || (Array.isArray(cachedList) && cachedList.length === 0 && (Date.now() - lastCheckedTs > 10000));
+            if (needsLoad && !(window._loadingTariffFolderPromises && window._loadingTariffFolderPromises[folderKey])) {
+                window.loadUnitTariffsFromFolder(bu, Array.isArray(cachedList) && cachedList.length === 0);
             }
         }
+        const isFolderLoading = Boolean(folderKey && window._loadingTariffFolderPromises && window._loadingTariffFolderPromises[folderKey]);
         const type = auditSourceTypeSelect.value;
         const sourceSelect = document.getElementById('audit-source-select');
         const currentSource = sourceSelect ? sourceSelect.value : '';
@@ -4003,7 +4007,11 @@
                 opts += ingestedOption;
             }
             if (!opts.trim()) {
-                opts = `<option value="no_unit_soc_uploaded" disabled selected>⚠️ No Tariff Uploaded for ${escapeHtml(unitObj.shortName || unitObj.name || bu)} — Upload via Tariff Ingester</option>`;
+                if (isFolderLoading) {
+                    opts = `<option value="loading_unit_soc" disabled selected>⏳ Loading Tariffs for ${escapeHtml(unitObj.shortName || unitObj.name || bu)}...</option>`;
+                } else {
+                    opts = `<option value="no_unit_soc_uploaded" disabled selected>⚠️ No Tariff Uploaded for ${escapeHtml(unitObj.shortName || unitObj.name || bu)} — Upload via Tariff Ingester</option>`;
+                }
             }
             sourceSelect.innerHTML = opts;
         }
@@ -13560,6 +13568,13 @@
                 }
             }
         });
+        if (typeof window.loadUnitTariffsFromFolder === 'function') {
+            window.loadUnitTariffsFromFolder('global');
+            const activeUnit = (unit !== 'all') ? unit : (document.getElementById('audit-bu-select')?.value || '');
+            if (activeUnit && activeUnit !== 'all' && activeUnit !== 'global') {
+                window.loadUnitTariffsFromFolder(activeUnit);
+            }
+        }
     }
 
     
@@ -15325,13 +15340,19 @@
         'guwahati': 'international'
     };
     window._loadedTariffFolders = window._loadedTariffFolders || {};
+    window._loadedTariffFolderTs = window._loadedTariffFolderTs || {};
     window._loadingTariffFolderPromises = window._loadingTariffFolderPromises || {};
 
     window.loadUnitTariffsFromFolder = async function(unitCode, forceReload = false) {
         if (!unitCode || unitCode === 'all') return [];
         const folderCode = UNIT_FOLDER_ALIASES[unitCode] || unitCode;
-        if (!forceReload && window._loadedTariffFolders[folderCode]) {
-            return window._loadedTariffFolders[folderCode];
+        const existingCached = window._loadedTariffFolders[folderCode];
+        const lastTs = window._loadedTariffFolderTs[folderCode] || 0;
+        if (!forceReload && Array.isArray(existingCached)) {
+            // Keep non-empty folder caches for the session; re-check empty folders automatically after 10s so newly uploaded SOCs auto-detect!
+            if (existingCached.length > 0 || (Date.now() - lastTs < 10000)) {
+                return existingCached;
+            }
         }
         if (!forceReload && window._loadingTariffFolderPromises[folderCode]) {
             return window._loadingTariffFolderPromises[folderCode];
@@ -15340,6 +15361,30 @@
         const loaderPromise = (async () => {
             const fileEntries = [];
             const seenFiles = new Set();
+            const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+            const makeRawUrl = (fname) => `https://raw.githubusercontent.com/${ghRepo}/main/tariffs/${encodeURIComponent(folderCode)}/${encodeURIComponent(fname)}`;
+
+            const registerManifestEntries = (manifest) => {
+                const list = manifest && Array.isArray(manifest.tariffs) ? manifest.tariffs : [];
+                list.forEach(entry => {
+                    const fname = typeof entry === 'string' ? entry : (entry && entry.file);
+                    if (fname && fname.endsWith('.json') && !seenFiles.has(fname)) {
+                        seenFiles.add(fname);
+                        fileEntries.push({
+                            file: fname,
+                            name: typeof entry === 'object' ? entry.name : null,
+                            version: typeof entry === 'object' ? entry.version : null,
+                            effective_date: typeof entry === 'object' ? entry.effective_date : null,
+                            tariff_type: typeof entry === 'object' ? entry.tariff_type : null,
+                            financial_year: typeof entry === 'object' ? entry.financial_year : null,
+                            legacy_var: typeof entry === 'object' ? entry.legacy_var : null,
+                            legacy_aliases: typeof entry === 'object' ? entry.legacy_aliases : null,
+                            url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`,
+                            fallbackRawUrl: makeRawUrl(fname)
+                        });
+                    }
+                });
+            };
 
             // Source A: Local Python server directory listing (if running run_server.py)
             try {
@@ -15350,42 +15395,31 @@
                         data.files.forEach(fname => {
                             if (fname && fname.endsWith('.json') && fname.toLowerCase() !== 'manifest.json' && !seenFiles.has(fname)) {
                                 seenFiles.add(fname);
-                                fileEntries.push({ file: fname, url: `tariffs/${folderCode}/${encodeURIComponent(fname)}` });
+                                fileEntries.push({ file: fname, url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`, fallbackRawUrl: makeRawUrl(fname) });
                             }
                         });
                     }
                 }
             } catch(e) {}
 
-            // Source B: Static manifest.json inside tariffs/<unit_code>/manifest.json
-            try {
-                const mRes = await fetch(`tariffs/${folderCode}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
-                if (mRes.ok) {
-                    const manifest = await mRes.json();
-                    const list = Array.isArray(manifest.tariffs) ? manifest.tariffs : [];
-                    list.forEach(entry => {
-                        const fname = typeof entry === 'string' ? entry : (entry && entry.file);
-                        if (fname && fname.endsWith('.json') && !seenFiles.has(fname)) {
-                            seenFiles.add(fname);
-                            fileEntries.push({
-                                file: fname,
-                                name: typeof entry === 'object' ? entry.name : null,
-                                version: typeof entry === 'object' ? entry.version : null,
-                                effective_date: typeof entry === 'object' ? entry.effective_date : null,
-                                tariff_type: typeof entry === 'object' ? entry.tariff_type : null,
-                                financial_year: typeof entry === 'object' ? entry.financial_year : null,
-                                legacy_var: typeof entry === 'object' ? entry.legacy_var : null,
-                                legacy_aliases: typeof entry === 'object' ? entry.legacy_aliases : null,
-                                url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`
-                            });
-                        }
-                    });
-                }
-            } catch(e) {}
+            // Source B + B2 (parallel): Static manifest.json on Pages + fresh manifest.json on raw.githubusercontent.com (no 60/hr API rate limit, updates in seconds!)
+            await Promise.all([
+                (async () => {
+                    try {
+                        const mRes = await fetch(`tariffs/${folderCode}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
+                        if (mRes.ok) registerManifestEntries(await mRes.json());
+                    } catch(e) {}
+                })(),
+                (async () => {
+                    try {
+                        const rawMRes = await fetch(`https://raw.githubusercontent.com/${ghRepo}/main/tariffs/${encodeURIComponent(folderCode)}/manifest.json?_t=${Date.now()}`, { cache: 'no-store' });
+                        if (rawMRes.ok) registerManifestEntries(await rawMRes.json());
+                    } catch(e) {}
+                })()
+            ]);
 
-            // Source C: Auto-discover ANY .json file dropped into tariffs/<unit_code>/ on GitHub (zero manual manifest editing!)
+            // Source C: Auto-discover ANY .json file dropped directly into tariffs/<unit_code>/ on GitHub without manifest.json
             try {
-                const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
                 const ghUrl = `https://api.github.com/repos/${ghRepo}/contents/tariffs/${encodeURIComponent(folderCode)}`;
                 const ghRes = await fetch(ghUrl, { headers: { 'Accept': 'application/vnd.github.v3+json' } });
                 if (ghRes.ok) {
@@ -15398,7 +15432,7 @@
                                     fileEntries.push({
                                         file: it.name,
                                         url: `tariffs/${folderCode}/${encodeURIComponent(it.name)}`,
-                                        fallbackRawUrl: it.download_url || null
+                                        fallbackRawUrl: it.download_url || makeRawUrl(it.name)
                                     });
                                 }
                             }
@@ -15420,7 +15454,8 @@
                 } catch(e) {}
                 if (!payload && entry.fallbackRawUrl) {
                     try {
-                        const r2 = await fetch(entry.fallbackRawUrl, { cache: 'no-store' });
+                        const sep = entry.fallbackRawUrl.includes('?') ? '&' : '?';
+                        const r2 = await fetch(entry.fallbackRawUrl + sep + '_t=' + Date.now(), { cache: 'no-store' });
                         if (r2.ok) payload = await r2.json();
                     } catch(e) {}
                 }
@@ -15520,16 +15555,20 @@
             }
 
             window._loadedTariffFolders[folderCode] = loadedDeps;
+            window._loadedTariffFolderTs[folderCode] = Date.now();
+            delete window._loadingTariffFolderPromises[folderCode];
             if (hydratedLegacy && typeof window.rebuildUnifiedTariffsAndUI === 'function') {
                 window.rebuildUnifiedTariffsAndUI();
-            } else if (loadedDeps.length > 0) {
+            } else {
                 if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
                 if (typeof updateMasterSourceOptions === 'function') updateMasterSourceOptions();
                 if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
-                if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
-                if (typeof calculateMetrics === 'function') calculateMetrics();
-                if (typeof window.syncUnitDropdowns === 'function') window.syncUnitDropdowns();
-                if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
+                if (loadedDeps.length > 0) {
+                    if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+                    if (typeof calculateMetrics === 'function') calculateMetrics();
+                    if (typeof window.syncUnitDropdowns === 'function') window.syncUnitDropdowns();
+                    if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
+                }
             }
             if (loadedDeps.length > 0) {
                 console.log(`[Apollo Tariffs] Loaded ${loadedDeps.length} tariff JSON(s) from tariffs/${folderCode}/`);
@@ -18279,7 +18318,8 @@ Claims & Billing Assurance Desk
             'diff', 'variance', 'discount', 'disc', 'delta', 'change', 'margin', '%', 'gst', 'tax', 
             'sno', 'sl_no', 'sl no', 'sr no', 'sr.', 'unit', 'qty', 'quantity', 'status',
             'schedule', 'sched', 'slab', 'tier', 'grade', 'pct', 'percent', 'percentage',
-            'cgst', 'sgst', 'igst', 'cess', 'ratio', 'factor', 'hsn', 'sac'
+            'cgst', 'sgst', 'igst', 'cess', 'ratio', 'factor', 'hsn', 'sac',
+            'effective', 'valid', 'expiry', 'date', 'remark', 'remarks', 'note', 'notes'
         ];
 
         const primaryIdAliases = [
