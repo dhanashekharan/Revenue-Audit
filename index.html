@@ -1237,26 +1237,25 @@
                         <span style="font-size: 0.72rem; color: var(--success); font-weight: 700;">Schema Draft-07 Compliant</span>
                     </div>
                     
-                    <!-- Action Buttons -->
+                    <!-- Action Buttons: Download JSON & Upload to GitHub -->
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
-                        <button id="ingest-btn-commit-db" class="export-btn" style="font-weight: 800; padding: 0.55rem 0.75rem; font-size: 0.78rem; background-color: var(--primary, #0d9488); color: #fff; border-color: var(--primary); display: flex; align-items: center; justify-content: center; gap: 0.4rem; grid-column: span 2;">
-                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                            Commit &amp; Populate Tariff Module
+                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 800; padding: 0.6rem 0.75rem; font-size: 0.8rem; background: linear-gradient(135deg, #0d9488, #0f766e); color: #fff; border: none; display: flex; align-items: center; justify-content: center; gap: 0.45rem; grid-column: span 2; cursor: pointer; box-shadow: 0 3px 10px rgba(13, 148, 136, 0.3);" title="Step 1: Download canonical JSON with Unit, Version & Name ready for tariffs/<hospital_unit>/">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                            1. Download Hospital Tariff JSON
                         </button>
-                        <button id="ingest-btn-export-excel" onclick="window.exportExtractedSOCToExcel()" class="export-btn" style="font-weight: 800; padding: 0.5rem 0.6rem; font-size: 0.76rem; background-color: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); display: flex; align-items: center; justify-content: center; gap: 0.4rem; grid-column: span 2;" title="Export all extracted and validated records directly to Excel">
-                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                            📊 Export Extracted Data (.xlsx)
-                        </button>
-                        <button id="ingest-btn-publish-github" type="button" onclick="window.openPublishToGitHubModal()" class="export-btn" style="font-weight: 800; padding: 0.55rem 0.75rem; font-size: 0.78rem; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; border: none; display: flex; align-items: center; justify-content: center; gap: 0.4rem; grid-column: span 2; cursor: pointer; box-shadow: 0 3px 10px rgba(99, 102, 241, 0.3);" title="Upload tariff JSON directly into tariffs/<hospital_unit>/ on GitHub from the UI">
+                        <button id="ingest-btn-open-github-upload" type="button" onclick="window.openGitHubUploadFolder()" class="export-btn" style="font-weight: 800; padding: 0.6rem 0.75rem; font-size: 0.8rem; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; border: none; display: flex; align-items: center; justify-content: center; gap: 0.45rem; grid-column: span 2; cursor: pointer; box-shadow: 0 3px 10px rgba(99, 102, 241, 0.3);" title="Step 2: Open tariffs/<hospital_unit>/ upload page in dhanashekharan/Revenue-Audit on GitHub">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                            ☁️ Publish Directly to GitHub Folder (tariffs/&lt;unit&gt;/)
+                            2. Upload JSON to GitHub Folder (tariffs/&lt;unit&gt;/) ↗
                         </button>
-                        <button id="ingest-btn-download" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35);" title="Download canonical JSON with Unit, Version & Name ready for tariffs/<hospital_unit>/">
-                            📁 Download Hospital Tariff JSON
+                        <button id="ingest-btn-export-excel" onclick="window.exportExtractedSOCToExcel()" class="export-btn" style="font-weight: 700; padding: 0.45rem 0.5rem; font-size: 0.74rem; background-color: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); display: flex; align-items: center; justify-content: center; gap: 0.35rem;" title="Export all extracted and validated records directly to Excel">
+                            📊 Export Excel (.xlsx)
                         </button>
-                        <button id="ingest-btn-copy" class="export-btn" style="font-weight: 700; padding: 0.4rem 0.5rem; font-size: 0.75rem; background-color: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border);">
-                            📋 Copy Snippet
+                        <button id="ingest-btn-copy" class="export-btn" style="font-weight: 700; padding: 0.45rem 0.5rem; font-size: 0.74rem; background-color: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border);">
+                            📋 Copy JSON Snippet
                         </button>
+                    </div>
+                    <div id="ingest-github-guide" style="background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.28); border-radius: 6px; padding: 0.5rem 0.65rem; font-size: 0.72rem; color: var(--text-muted); line-height: 1.45;">
+                        <strong style="color: var(--text-main);">How to publish for all users:</strong> Click <strong>1. Download Hospital Tariff JSON</strong>, then click <strong>2. Upload JSON to GitHub Folder</strong>, drop the downloaded <code>.json</code> file into <code>dhanashekharan/Revenue-Audit</code>, and commit. Every user will automatically load it in the UI (no manual <code>manifest.json</code> edit needed).
                     </div>
 
                     <textarea id="ingest-json-preview" style="width: 100%; flex-grow: 1; background-color: var(--bg-page); color: var(--text-main); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem; font-family: monospace; font-size: 0.72rem; resize: none; outline: none; line-height: 1.4;" readonly></textarea>
@@ -1330,6 +1329,9 @@
                 <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
                     <h4 style="font-size: 0.88rem; font-weight: 800; color: var(--text-main); margin: 0; text-transform: uppercase; letter-spacing: 0.04em;">Central Multi-Unit Deployment &amp; Audit Log</h4>
                     <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <button type="button" id="btn-refresh-github-tariffs" onclick="window.refreshUnitTariffsFromGitHub()" class="export-btn" style="background: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); font-size: 0.74rem; font-weight: 800; padding: 0.35rem 0.75rem; border-radius: 6px; cursor: pointer;" title="Reload live tariff JSON files from dhanashekharan/Revenue-Audit tariffs/<unit>/ folders">
+                            🔄 Refresh Tariffs from GitHub
+                        </button>
                         <button type="button" id="btn-export-github-tariffs" onclick="window.exportPublishedTariffsForGitHub()" class="export-btn" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.4); font-size: 0.74rem; font-weight: 800; padding: 0.35rem 0.75rem; border-radius: 6px; cursor: pointer;" title="Download deployed_tariffs.js to commit into GitHub so all Apollo users see these hospital tariffs">
                             📦 Export Tariff Pack for GitHub (deployed_tariffs.js)
                         </button>
@@ -1541,6 +1543,7 @@
                                 <th style="width: 100px; text-align: right;" data-sort="rateExcelcareOilIndia">Oil India 2025-27 <span class="sort-indicator" id="sort-rateExcelcareOilIndia"></span></th>
                                 <th style="width: 100px; text-align: right;" data-sort="rate2026">2026 Master <span class="sort-indicator" id="sort-rate2026"></span></th>
                                 <th style="width: 100px; text-align: right;" data-sort="rateHdfc">HDFC ERGO <span class="sort-indicator" id="sort-rateHdfc"></span></th>
+                                <th style="width: 135px; text-align: right; display: none;" data-sort="rateUnitSoc" id="th-unit-soc-rate">Unit SOC Rate <span class="sort-indicator" id="sort-rateUnitSoc"></span></th>
                                 <th style="width: 100px; text-align: right;" data-sort="contractRate">Contract Rate <span class="sort-indicator" id="sort-contractRate"></span></th>
                                 <th style="width: 80px; text-align: center;">Details</th>
                             </tr>
@@ -4133,7 +4136,7 @@
 </div>
 
 <!-- DATA SCRIPT IMPORT -->
-<script src="config.js?v=2.5.7"></script>
+<script src="config.js?v=2.5.8"></script>
 <script src="unit_bed_categories.js?v=2.5.7"></script>
 <script src="deployed_tariffs.js?v=2.5.7"></script>
 <script src="tariff_data.js?v=2.5.7"></script>
@@ -4141,7 +4144,7 @@
 <script src="revenue_assurance_engine.js?v=2.5.7"></script>
 <script src="revenue_assurance_dashboard.js?v=2.5.7"></script>
 
-<script src="js/app.js?v=2.5.7"></script>
+<script src="js/app.js?v=2.5.8"></script>
 
 <!-- ENTERPRISE FACILITY DIRECTORY & IAM SCRIPT -->
 <script>

@@ -8,6 +8,7 @@
 // =========================================================================
 
 window.APOLLO_CONFIG = {
+  "GITHUB_TARIFF_REPO": "dhanashekharan/Revenue-Audit",
   "STORAGE_MODE": "local",
   "SQLITE_DB_PATH": "revenue_audit.db",
   "AZURE_AD_CONFIG": {

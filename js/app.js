@@ -2151,6 +2151,20 @@
                 <option value="pkgkolkata">2023-24 Packages (Kolkata)</option>
             `;
         }
+
+        // Include GitHub-folder / deployed hospital SOCs for the active unit (e.g. chennai_greams, hyderabad_jubilee, etc.)
+        if (typeof getDeployedSOCMeta === 'function') {
+            const unitDeps = getDeployedSOCMeta(bu);
+            if (Array.isArray(unitDeps) && unitDeps.length > 0) {
+                unitDeps.forEach(dep => {
+                    if (!dep || !dep.deployment_id) return;
+                    const depLabel = (typeof formatSOCDisplayTitle === 'function')
+                        ? formatSOCDisplayTitle(dep.soc_name || dep.file_name || 'Unit SOC', dep.version || 'v1', dep.effective_date || dep.deployed_at || new Date(), dep.total_records || 0, true)
+                        : (dep.soc_name || dep.deployment_id);
+                    sourceSelect.innerHTML += `<option value="deployed_${escapeHtml(dep.deployment_id)}">${escapeHtml(depLabel)}</option>`;
+                });
+            }
+        }
         
         // Restore selected value if still exists in the new options list
         const optionExists = Array.from(sourceSelect.options).some(opt => opt.value === currentSource);
@@ -2374,18 +2388,22 @@
             });
         }
 
+        const isRegionalUnit = bu && bu !== 'all' && bu !== 'international' && bu !== 'excelcare' && bu !== 'kolkata';
+        const isDeployedSource = source && source.startsWith('deployed_');
+        const showUnitSoc = isRegionalUnit || isDeployedSource;
+
         // Determine column visibility
-        const show2021 = isAllOrInt && (source === 'all' || source === 'soc2021');
-        const show2023 = isAllOrInt && (source === 'all' || source === 'soc2023');
-        const show2024 = isAllOrInt && (source === 'all' || source === 'soc2024');
-        const show2025 = isAllOrInt && (source === 'all' || source === 'soc2025');
-        const showExcelcare = isAllOrEc && (source === 'all' || source === 'socexcelcare');
-        const showExcelcareCash = isAllOrEc && (source === 'all' || source === 'socexcelcarecash');
-        const showExcelcareOilIndia = (isAllOrEc && source === 'all') || source === 'socexcelcareoilindia';
-        const showExcelcare2024 = isAllOrEc && (source === 'all' || source === 'socexcelcare2024');
-        const show2026Master = isAllOrInt && (source === 'all' || source === 'gipsa' || source === 'tpa');
-        const showHdfc = isAllOrEc && (source === 'all' || source === 'hdfcergo');
-        const showContract = (customer !== 'all');
+        const show2021 = !showUnitSoc && isAllOrInt && (source === 'all' || source === 'soc2021');
+        const show2023 = !showUnitSoc && isAllOrInt && (source === 'all' || source === 'soc2023');
+        const show2024 = !showUnitSoc && isAllOrInt && (source === 'all' || source === 'soc2024');
+        const show2025 = !showUnitSoc && isAllOrInt && (source === 'all' || source === 'soc2025');
+        const showExcelcare = !showUnitSoc && isAllOrEc && (source === 'all' || source === 'socexcelcare');
+        const showExcelcareCash = !showUnitSoc && isAllOrEc && (source === 'all' || source === 'socexcelcarecash');
+        const showExcelcareOilIndia = !showUnitSoc && ((isAllOrEc && source === 'all') || source === 'socexcelcareoilindia');
+        const showExcelcare2024 = !showUnitSoc && isAllOrEc && (source === 'all' || source === 'socexcelcare2024');
+        const show2026Master = !showUnitSoc && isAllOrInt && (source === 'all' || source === 'gipsa' || source === 'tpa');
+        const showHdfc = !showUnitSoc && isAllOrEc && (source === 'all' || source === 'hdfcergo');
+        const showContract = !showUnitSoc && (customer !== 'all');
 
         // Reset sorting column if it gets hidden
         if (currentSortColumn === 'rate2021' && !show2021) currentSortColumn = 'id';
@@ -2398,9 +2416,78 @@
         if (currentSortColumn === 'rateExcelcare2024' && !showExcelcare2024) currentSortColumn = 'id';
         if (currentSortColumn === 'rate2026' && !show2026Master) currentSortColumn = 'id';
         if (currentSortColumn === 'rateHdfc' && !showHdfc) currentSortColumn = 'id';
+        if (currentSortColumn === 'rateUnitSoc' && !showUnitSoc) currentSortColumn = 'id';
         if (currentSortColumn === 'contractRate' && !showContract) currentSortColumn = 'id';
 
-        filteredData = UNIFIED_TARIFFS.filter(item => {
+        if (showUnitSoc) {
+            let unitSourceRecs = [];
+            if (isDeployedSource) {
+                const depId = source.replace(/^deployed_/, '');
+                unitSourceRecs = (window.TARIFF_DEPLOYED_BY_ID && window.TARIFF_DEPLOYED_BY_ID[depId]) || [];
+            } else {
+                const seenKeys = new Set();
+                const unitDeps = (typeof getDeployedSOCMeta === 'function') ? getDeployedSOCMeta(bu) : [];
+                unitDeps.forEach(dep => {
+                    const recs = (window.TARIFF_DEPLOYED_BY_ID && dep && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) || [];
+                    recs.forEach(r => {
+                        const k = String(r.id || r.code || '') + '|' + (dep.soc_name || '');
+                        if (!seenKeys.has(k)) {
+                            seenKeys.add(k);
+                            unitSourceRecs.push({ ...r, _socLabel: dep.soc_name || r.source || '' });
+                        }
+                    });
+                });
+                if (unitSourceRecs.length === 0 && window.TARIFF_DEPLOYED_BY_UNIT && Array.isArray(window.TARIFF_DEPLOYED_BY_UNIT[bu])) {
+                    unitSourceRecs = window.TARIFF_DEPLOYED_BY_UNIT[bu];
+                }
+            }
+
+            window._activeUnitSocTotalCount = unitSourceRecs.length;
+            filteredData = unitSourceRecs.map(r => {
+                const ratesObj = (r.rates && typeof r.rates === 'object') ? r.rates : {};
+                const numericVals = Object.values(ratesObj).filter(v => typeof v === 'number' && !isNaN(v));
+                const repRate = (typeof r.standard_rate === 'number' && !isNaN(r.standard_rate))
+                    ? r.standard_rate
+                    : (typeof r.rate === 'number' && !isNaN(r.rate) ? r.rate : (numericVals.length > 0 ? Math.min(...numericVals) : null));
+                return {
+                    id: String(r.id || r.code || '').trim(),
+                    name: String(r.name || r.description || '').trim(),
+                    dept: String(r.department || r.dept || 'General').trim(),
+                    type: String(r.category || r.type || r._socLabel || r.source || 'Unit SOC').trim(),
+                    aliasCode: '0',
+                    aliasName: '0',
+                    rate2026: null,
+                    rate2025: null,
+                    rate2024: null,
+                    rate2023: null,
+                    rate2023_v2: null,
+                    rate2021: null,
+                    rateExcelcare: null,
+                    rateExcelcareCash: null,
+                    rateExcelcare2024: null,
+                    rateExcelcareGipsa2026: null,
+                    rateExcelcareOilIndia: null,
+                    rateKolkata: null,
+                    rateHdfcAgreed2026: null,
+                    rateUnitSoc: repRate,
+                    unitSocRates: ratesObj,
+                    unitSocSource: r._socLabel || r.source || ''
+                };
+            }).filter(item => {
+                if (queryWords.length === 0) return true;
+                const idString = item.id.toLowerCase();
+                const nameString = item.name.toLowerCase();
+                const deptString = item.dept.toLowerCase();
+                return queryWords.every(word => {
+                    const cleanWord = word.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
+                    const unpaddedWord = cleanWord.replace(/^0+/, '');
+                    return idString.includes(word) || nameString.includes(word) || deptString.includes(word) ||
+                           (cleanWord && idString.includes(cleanWord)) || (unpaddedWord && idString.includes(unpaddedWord));
+                });
+            });
+        } else {
+            window._activeUnitSocTotalCount = null;
+            filteredData = UNIFIED_TARIFFS.filter(item => {
             if (queryWords.length > 0) {
                 const idString = item.id.toLowerCase();
                 const nameString = item.name.toLowerCase();
@@ -2493,6 +2580,7 @@
                     return true;
             }
         });
+        }
 
         // Show/hide headers dynamically based on column visibility rules
         const th2021 = document.querySelector('th[data-sort="rate2021"]');
@@ -2505,6 +2593,7 @@
         const thExcelcare2024 = document.querySelector('th[data-sort="rateExcelcare2024"]');
         const th2026Master = document.querySelector('th[data-sort="rate2026"]');
         const thHdfc = document.querySelector('th[data-sort="rateHdfc"]');
+        const thUnitSoc = document.querySelector('th[data-sort="rateUnitSoc"]');
         const thContract = document.querySelector('th[data-sort="contractRate"]');
 
         if (th2021) th2021.style.display = show2021 ? '' : 'none';
@@ -2517,11 +2606,12 @@
         if (thExcelcare2024) thExcelcare2024.style.display = showExcelcare2024 ? '' : 'none';
         if (th2026Master) th2026Master.style.display = show2026Master ? '' : 'none';
         if (thHdfc) thHdfc.style.display = showHdfc ? '' : 'none';
+        if (thUnitSoc) thUnitSoc.style.display = showUnitSoc ? '' : 'none';
         if (thContract) thContract.style.display = showContract ? '' : 'none';
 
         // Save visibility flags globally so renderTable can access them
         window.activeColumnVisibility = {
-            show2021, show2023, show2024, show2025, showExcelcare, showExcelcareCash, showExcelcareOilIndia, showExcelcare2024, show2026Master, showHdfc, showContract
+            show2021, show2023, show2024, show2025, showExcelcare, showExcelcareCash, showExcelcareOilIndia, showExcelcare2024, show2026Master, showHdfc, showUnitSoc, showContract
         };
 
         sortData();
@@ -2592,6 +2682,10 @@
                     const hB = mapHdfc[b.id] ? mapHdfc[b.id][0].rate : null;
                     valA = hA !== null ? Number(hA) : (currentSortDirection === 'asc' ? Infinity : -Infinity);
                     valB = hB !== null ? Number(hB) : (currentSortDirection === 'asc' ? Infinity : -Infinity);
+                    break;
+                case 'rateUnitSoc':
+                    valA = (a.rateUnitSoc !== null && a.rateUnitSoc !== undefined) ? Number(a.rateUnitSoc) : (currentSortDirection === 'asc' ? Infinity : -Infinity);
+                    valB = (b.rateUnitSoc !== null && b.rateUnitSoc !== undefined) ? Number(b.rateUnitSoc) : (currentSortDirection === 'asc' ? Infinity : -Infinity);
                     break;
                 case 'contractRate':
                     const selectedCustName = masterCustomerSelect.value;
@@ -2705,11 +2799,29 @@
         return `T: ₹${Number(r26.tpa).toLocaleString('en-IN')}`;
     }
 
+    function formatUnitSocRate(item) {
+        const ratesObj = item && item.unitSocRates && typeof item.unitSocRates === 'object' ? item.unitSocRates : {};
+        const entries = Object.entries(ratesObj).filter(([, v]) => typeof v === 'number' && !isNaN(v));
+        if (entries.length > 0) {
+            const vals = entries.map(([, v]) => v);
+            const min = Math.min(...vals);
+            const max = Math.max(...vals);
+            const rangeText = (min === max)
+                ? `₹${min.toLocaleString('en-IN')}`
+                : `₹${min.toLocaleString('en-IN')} - ₹${max.toLocaleString('en-IN')}`;
+            return `<div style="font-size:0.8rem; line-height:1.25; font-weight:700;">${rangeText}<br><span style="font-size:0.68rem; color:#818cf8; font-weight:600;">🏥 ${entries.length} Wards</span></div>`;
+        }
+        return formatCurrency(item ? item.rateUnitSoc : null);
+    }
+
     // Render Table row contents
     function renderTable() {
         resultsCountEl.textContent = filteredData.length.toLocaleString();
         if (totalCountEl) {
-            totalCountEl.textContent = UNIFIED_TARIFFS.length.toLocaleString();
+            const displayTotal = (typeof window._activeUnitSocTotalCount === 'number')
+                ? window._activeUnitSocTotalCount
+                : UNIFIED_TARIFFS.length;
+            totalCountEl.textContent = displayTotal.toLocaleString();
         }
 
         if (filteredData.length === 0) {
@@ -2775,6 +2887,7 @@
                     <td data-label="Oil India 2025-27" class="rate-cell" style="text-align: right; display: ${vis.showExcelcareOilIndia ? '' : 'none'};">${formatCurrency(item.rateExcelcareOilIndia)}</td>
                     <td data-label="2026 Master" class="rate-cell" style="text-align: right; display: ${vis.show2026Master ? '' : 'none'};">${formatMaster2026(item)}</td>
                     <td data-label="HDFC ERGO" class="rate-cell" style="text-align: right; font-size: 0.8rem; line-height: 1.2; display: ${vis.showHdfc ? '' : 'none'};">${formatHdfcRange(item.id)}</td>
+                    <td data-label="Unit SOC Rate" class="rate-cell" style="text-align: right; font-size: 0.82rem; line-height: 1.2; display: ${vis.showUnitSoc ? '' : 'none'};">${formatUnitSocRate(item)}</td>
                     <td data-label="Contract Rate" class="rate-cell" style="text-align: right; font-size: 0.85rem; display: ${vis.showContract ? '' : 'none'};">${contractRateHtml}</td>
                     <td class="action-cell always-visible">
                         <button class="view-btn" onclick="event.stopPropagation(); showDetails('${item.id}')">
@@ -2958,10 +3071,50 @@
 
     // Modal popup details
     function showDetails(id) {
-        const item = UNIFIED_TARIFFS.find(x => x.id === id);
+        const item = (Array.isArray(filteredData) && filteredData.find(x => x.id === id)) || UNIFIED_TARIFFS.find(x => x.id === id);
         if (!item) return;
 
         document.getElementById('modal-title-id').textContent = `Service Details: Code #${item.id}`;
+
+        // Render dedicated Ward-Wise Unit SOC Details if viewing a hospital-folder / uploaded SOC item
+        if (item.unitSocRates && Object.keys(item.unitSocRates).length > 0) {
+            const wardRows = Object.entries(item.unitSocRates)
+                .filter(([, v]) => typeof v === 'number' && !isNaN(v))
+                .map(([ward, val]) => `
+                    <tr>
+                        <td style="padding: 0.5rem; border-bottom: 1px solid var(--border); font-size: 0.8rem; font-weight: 600;">${escapeHtml(ward)}</td>
+                        <td style="padding: 0.5rem; border-bottom: 1px solid var(--border); text-align: right; font-family: monospace; font-size: 0.85rem; font-weight: 700;">₹${Number(val).toLocaleString('en-IN')}</td>
+                    </tr>
+                `).join('');
+            modalContent.innerHTML = `
+                <div class="modal-section">
+                    <div class="modal-section-title">Service Description</div>
+                    <div class="modal-name">${escapeHtml(item.name)}</div>
+                </div>
+                <div class="modal-section">
+                    <div class="modal-section-title">Department &amp; Schedule Metadata</div>
+                    <div class="meta-grid">
+                        <div class="meta-item"><span class="meta-label">Department</span><span class="meta-val">${escapeHtml(item.dept || 'General')}</span></div>
+                        <div class="meta-item"><span class="meta-label">Category</span><span class="meta-val">${escapeHtml(item.type || 'Unit SOC')}</span></div>
+                        <div class="meta-item" style="grid-column: span 2;"><span class="meta-label">SOC Source</span><span class="meta-val">${escapeHtml(item.unitSocSource || 'Hospital Unit SOC')}</span></div>
+                    </div>
+                </div>
+                <div class="modal-section">
+                    <div class="modal-section-title">Ward-Wise SOC Rates (${Object.keys(item.unitSocRates).length} Categories)</div>
+                    <table class="summary-report-table" style="width:100%; border-collapse:collapse; margin-top:0.5rem; background-color: var(--bg-page); border-radius: 8px; border: 1px solid var(--border);">
+                        <thead>
+                            <tr style="background-color: var(--bg-hover);">
+                                <th style="padding: 0.5rem; border-bottom: 1px solid var(--border); font-size: 0.75rem; text-align: left;">Ward / Bed Category</th>
+                                <th style="padding: 0.5rem; border-bottom: 1px solid var(--border); text-align: right; font-size: 0.75rem;">Rate (₹)</th>
+                            </tr>
+                        </thead>
+                        <tbody>${wardRows}</tbody>
+                    </table>
+                </div>
+            `;
+            detailsModal.classList.add('show');
+            return;
+        }
 
         const val2021 = item.rate2021;
         const val2023 = item.rate2023;
@@ -5639,6 +5792,7 @@
                 let bestSheetName = "";
                 let bestHeaderRowIdx = -1;
                 let bestColMapping = {};
+                let bestSheetScore = -1;
                 let maxValidRows = 0;
                 let bestRows = [];
 
@@ -5683,24 +5837,47 @@
 
                         const colMap = {};
                         const matchedCats = new Set();
+                        let exactHits = 0;
+                        let metadataTableCols = 0;
 
                         row.forEach((cell, cIdx) => {
-                            if (cell === null || cell === undefined) return;
+                            if (cell === null || cell === undefined || cell instanceof Date) return;
                             const clean = String(cell).toLowerCase().trim().replace(/[\s_\-\(\)\.\#\/]/g, '');
-                            if (!clean) return;
-                            colMap[clean] = cIdx;
+                            if (!clean || /^\d+$/.test(clean)) return;
+                            if (colMap[clean] === undefined) colMap[clean] = cIdx;
+
+                            if (clean === 'hashkey' || clean === 'lsn' || clean === 'loaddts' || clean === 'dbname' || clean === 'categoryid' || clean === 'roomrentbased') {
+                                metadataTableCols++;
+                            }
 
                             for (const [cat, kwList] of Object.entries(headerDict)) {
-                                if (kwList.some(kw => clean === kw || clean.startsWith(kw) || kw.startsWith(clean))) {
+                                const isExact = kwList.some(kw => {
+                                    const ck = kw.replace(/[\s_\-\(\)\.\#\/]/g, '');
+                                    return clean === ck;
+                                });
+                                if (isExact) {
                                     matchedCats.add(cat);
+                                    exactHits++;
+                                } else if (clean.length >= 3) {
+                                    const isPrefix = kwList.some(kw => {
+                                        const ck = kw.replace(/[\s_\-\(\)\.\#\/]/g, '');
+                                        return (ck.length >= 3 && clean.startsWith(ck)) || ck.startsWith(clean);
+                                    });
+                                    if (isPrefix) {
+                                        matchedCats.add(cat);
+                                    }
                                 }
                             }
                         });
 
-                        let score = matchedCats.size;
+                        let score = matchedCats.size + (exactHits * 3);
                         if (matchedCats.has('serviceid') || matchedCats.has('servicename')) score += 5;
                         if (matchedCats.has('rate')) score += 4;
                         if (matchedCats.has('patient') || matchedCats.has('ipno')) score += 3;
+                        if (matchedCats.has('billno')) score += 2;
+                        if (metadataTableCols >= 2 && !matchedCats.has('serviceid') && !matchedCats.has('servicename') && !matchedCats.has('patient') && !matchedCats.has('ipno')) {
+                            score -= (metadataTableCols * 5);
+                        }
 
                         if (score > sheetBestScore && score >= 2) {
                             sheetBestScore = score;
@@ -5718,7 +5895,8 @@
                             }
                         }
 
-                        if (validCount > maxValidRows || !bestSheet) {
+                        if (validCount > 0 && (!bestSheet || sheetBestScore > bestSheetScore || (sheetBestScore === bestSheetScore && validCount > maxValidRows))) {
+                            bestSheetScore = sheetBestScore;
                             maxValidRows = validCount;
                             bestSheet = sheet;
                             bestSheetName = sname;
@@ -5845,8 +6023,10 @@
                         if (colMapping[cleanKey] !== undefined) return colMapping[cleanKey];
                     }
                     for (let cleanHeader in colMapping) {
+                        if (!cleanHeader || cleanHeader.length < 3 || /^\d+$/.test(cleanHeader)) continue;
                         for (let key of keysList) {
                             const cleanKey = key.replace(/[\s_\-\(\)\.\#\/]/g, '');
+                            if (cleanKey.length < 3) continue;
                             if (cleanHeader === cleanKey || cleanHeader.includes(cleanKey) || cleanKey.includes(cleanHeader)) {
                                 return colMapping[cleanHeader];
                             }
@@ -15344,8 +15524,11 @@
                 window.rebuildUnifiedTariffsAndUI();
             } else if (loadedDeps.length > 0) {
                 if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+                if (typeof updateMasterSourceOptions === 'function') updateMasterSourceOptions();
+                if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
                 if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
                 if (typeof calculateMetrics === 'function') calculateMetrics();
+                if (typeof window.syncUnitDropdowns === 'function') window.syncUnitDropdowns();
                 if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
             }
             if (loadedDeps.length > 0) {
@@ -19319,7 +19502,16 @@ Claims & Billing Assurance Desk
         link.download = built.fname;
         link.click();
         URL.revokeObjectURL(url);
-        showToast(`Downloaded ${built.fname} (${built.count.toLocaleString('en-IN')} items · ${built.unitName} · ${built.socVersion}). Upload to GitHub folder: tariffs/${built.folderCode}/`, 'success');
+        const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+        showToast(`Downloaded ${built.fname} (${built.count.toLocaleString('en-IN')} items · ${built.unitName}). Now click "2. Upload JSON to GitHub Folder" to drop it into ${ghRepo}/tariffs/${built.folderCode}/.`, 'success');
+
+        const guideEl = document.getElementById('ingest-github-guide');
+        if (guideEl) {
+            const uploadUrl = `https://github.com/${ghRepo}/upload/main/tariffs/${encodeURIComponent(built.folderCode)}`;
+            guideEl.style.background = 'rgba(16, 185, 129, 0.12)';
+            guideEl.style.borderColor = 'rgba(16, 185, 129, 0.4)';
+            guideEl.innerHTML = `<strong style="color: #10b981;">✓ Step 1 Done — Downloaded:</strong> <code>${escapeHtml(built.fname)}</code> (${built.count.toLocaleString('en-IN')} items).<br><strong style="color: var(--text-main);">Next Step:</strong> <a href="${escapeHtml(uploadUrl)}" target="_blank" rel="noopener noreferrer" style="color: #818cf8; font-weight: 800; text-decoration: underline;">Open GitHub Upload Page (tariffs/${escapeHtml(built.folderCode)}/) ↗</a>, drop the downloaded file, and commit.`;
+        }
 
         // Also auto-save directly into tariffs/<unit>/ folder when running local Python server
         fetch('/api/tariffs/save', {
@@ -19328,6 +19520,40 @@ Claims & Billing Assurance Desk
             body: JSON.stringify({ unit_code: built.folderCode, file_name: built.fname, payload: built.payload })
         }).catch(() => {});
     }
+
+    window.openGitHubUploadFolder = function() {
+        const targetUnitSel = document.getElementById('soc-target-unit-select');
+        const unitCode = (targetUnitSel && targetUnitSel.value) ? targetUnitSel.value : (typeof window.getActiveBedCategoryUnitCode === 'function' ? window.getActiveBedCategoryUnitCode() : 'chennai_greams');
+        const folderCode = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[unitCode]) ? UNIT_FOLDER_ALIASES[unitCode] : (unitCode || 'global');
+        const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
+        const uploadUrl = `https://github.com/${ghRepo}/upload/main/tariffs/${encodeURIComponent(folderCode)}`;
+        window.open(uploadUrl, '_blank', 'noopener,noreferrer');
+        showToast(`Opened GitHub upload folder: ${ghRepo}/tariffs/${folderCode}/ — drop your downloaded JSON file and commit.`, 'info');
+    };
+
+    window.refreshUnitTariffsFromGitHub = async function() {
+        window._loadedTariffFolders = {};
+        const unitsToReload = new Set(['global']);
+        const activeAuditBu = document.getElementById('audit-bu-select')?.value;
+        const activeMasterBu = document.getElementById('master-bu-select')?.value;
+        const activeIngestBu = document.getElementById('soc-target-unit-select')?.value;
+        [window.currentUserUnit, activeAuditBu, activeMasterBu, activeIngestBu].forEach(u => {
+            if (u && u !== 'all') unitsToReload.add(u);
+        });
+        showToast('Refreshing tariff JSON files from dhanashekharan/Revenue-Audit...', 'info');
+        try {
+            await Promise.all(Array.from(unitsToReload).map(u => window.loadUnitTariffsFromFolder(u, true)));
+            if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+            if (typeof updateMasterSourceOptions === 'function') updateMasterSourceOptions();
+            if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
+            if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+            if (typeof window.syncUnitDropdowns === 'function') window.syncUnitDropdowns();
+            showToast('Tariffs refreshed from GitHub successfully!', 'success');
+        } catch (err) {
+            console.warn('[Apollo Tariffs] GitHub refresh warning:', err);
+            showToast('Could not refresh all folders from GitHub. Please retry in a moment.', 'warning');
+        }
+    };
 
     function utf8ToBase64(str) {
         const bytes = new TextEncoder().encode(str);
