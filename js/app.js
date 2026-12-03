@@ -18283,6 +18283,13 @@ Claims & Billing Assurance Desk
                     }
                 }
             }
+            // Safety net: if opd_rate (or any direct canonical key not in activeBedCatsOnce) mapped to a slash-grouped header, still expand all its ward aliases!
+            if (mapping.opd_rate >= 0 && dynamicOpdRate !== null && String(headerRow[mapping.opd_rate] || '').includes('/')) {
+                expandSlashBedAliases(headerRow[mapping.opd_rate]).forEach(al => {
+                    if (ratesMap[al] === undefined) ratesMap[al] = dynamicOpdRate;
+                    if (dynamicBedRates[al] === undefined) dynamicBedRates[al] = dynamicOpdRate;
+                });
+            }
 
             // Extract Time, Usage-Slot (FROM_UNIT / TO_UNIT / UOMID) & Validity metadata
             const unitVal = (mapping.unit !== undefined && mapping.unit >= 0) ? cleanString(row[mapping.unit]) : '';
@@ -18617,15 +18624,34 @@ Claims & Billing Assurance Desk
             'schedule', 'sched', 'slab', 'tier', 'grade', 'pct', 'percent', 'percentage',
             'cgst', 'sgst', 'igst', 'cess', 'ratio', 'factor', 'hsn', 'sac',
             'effective', 'valid', 'expiry', 'date', 'remark', 'remarks', 'note', 'notes',
-            'from unit', 'to unit', 'from_unit', 'to_unit', 'fromunit', 'tounit', 'uomid', 'uom_id', 'uom', 'slot'
+            'from unit', 'to unit', 'from_unit', 'to_unit', 'fromunit', 'tounit', 'uomid', 'uom_id', 'uom', 'slot',
+            'serviceid', 'service_id', 'service id', 'servicecode', 'service_code', 'service code', 'itemcode', 'item_code', 'itemid'
         ];
 
         const primaryIdAliases = [
-            'service_code', 'service code', 'service_id', 'service id', 'item_code', 'item code', 
-            'apollo_code', 'apollo code', 'test_code', 'test code', 'procedure_code', 'procedure code',
+            'service_code', 'service code', 'servicecode', 'service_id', 'service id', 'serviceid', 'item_code', 'item code', 'itemcode', 'itemid',
+            'apollo_code', 'apollo code', 'test_code', 'test code', 'procedure_code', 'procedure code', 'proc_code', 'proccode',
             'billing_code', 'billing code', 'cpt_code', 'investigation_code', 'code'
         ];
         const secondaryIdAliases = ['id', 'item_no', 'item no', 'sl_no', 'sl no', 's_no', 'sr_no'];
+
+        // Pre-detect Usage-Period Slot columns (FROM_UNIT / TO_UNIT / UOMID) BEFORE id/rate scoring so they are never misclassified as Service Code or Rate!
+        const fromUnitAliases = ['from_unit', 'from unit', 'fromunit', 'slot_from', 'slot from', 'min_unit', 'start_unit', 'from_min', 'from_hr'];
+        const toUnitAliases = ['to_unit', 'to unit', 'tounit', 'slot_to', 'slot to', 'max_unit', 'end_unit', 'to_min', 'to_hr'];
+        const uomIdAliases = ['uomid', 'uom_id', 'uom id', 'slot_uom', 'slot_unit', 'usage_uom'];
+        for (const alias of fromUnitAliases) {
+            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date'));
+            if (found !== -1) { mapping.from_unit = found; break; }
+        }
+        for (const alias of toUnitAliases) {
+            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date') && !h.includes('from'));
+            if (found !== -1 && found !== mapping.from_unit) { mapping.to_unit = found; break; }
+        }
+        for (const alias of uomIdAliases) {
+            const found = lowerHeaders.findIndex(h => h === alias || h.includes(alias));
+            if (found !== -1 && found !== mapping.from_unit && found !== mapping.to_unit) { mapping.uomid = found; break; }
+        }
+        const isSlotSheet = (mapping.from_unit >= 0 || mapping.to_unit >= 0);
 
         const nameAliases = [
             'service_name', 'service name', 'service_description', 'service description', 
@@ -18720,13 +18746,16 @@ Claims & Billing Assurance Desk
         // Helper to score code column candidates using actual data (variety / uniqueness)
         function scoreCodeCandidate(colIdx) {
             if (colIdx < 0 || colIdx >= lowerHeaders.length) return -999;
+            if (colIdx === mapping.from_unit || colIdx === mapping.to_unit || colIdx === mapping.uomid) return -999;
             const h = lowerHeaders[colIdx];
+            if (h.includes('uom') || h.includes('from unit') || h.includes('to unit') || h.includes('rate') || h.includes('amount') || h.includes('price')) return -200;
             let score = 0;
+            let matchedPrimaryId = false;
 
             for (let idx = 0; idx < primaryIdAliases.length; idx++) {
                 const alias = primaryIdAliases[idx];
-                if (h === alias) { score += (80 - idx); break; }
-                else if (h.includes(alias)) { score += (40 - idx); break; }
+                if (h === alias) { score += (100 - idx); matchedPrimaryId = true; break; }
+                else if (h.includes(alias)) { score += (50 - idx); matchedPrimaryId = true; break; }
             }
 
             for (let idx = 0; idx < secondaryIdAliases.length; idx++) {
@@ -18747,8 +18776,8 @@ Claims & Billing Assurance Desk
                     const val = cleanString(sampleRows[r]?.[colIdx]);
                     if (val) seenVals.add(val.toLowerCase());
                 }
-                // If every row has the same value (like constant 'no06'), heavy penalty!
-                if (seenVals.size <= 1 && sampleSize > 3) {
+                // Slot sheets (OT / Equipment slabs) naturally repeat the same Service Code across multiple slot rows, so do NOT penalize single-code slot sheets or explicit primary ID headers!
+                if (seenVals.size <= 1 && sampleSize > 3 && !isSlotSheet && !matchedPrimaryId) {
                     score -= 100;
                 } else if (seenVals.size > 5) {
                     score += (seenVals.size * 3);
@@ -18804,9 +18833,13 @@ Claims & Billing Assurance Desk
             }
         }
 
-        // 4. Find OPD / IPD if explicitly present in headers
+        // 4. Find OPD / IPD if explicitly present in headers (never steal slash-grouped multi-ward IP columns like "DAY CARE / SINGLE ROOM / EXECUTIVE ROOM")
         for (const alias of opdRateAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || h.includes(alias));
+            const found = lowerHeaders.findIndex(h => {
+                if (h !== alias && !h.includes(alias)) return false;
+                if (h.includes('/') && /single|room|ward|private|executive|delux|suite|icu|bed/i.test(h)) return false;
+                return true;
+            });
             if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.department && found !== mapping.category) {
                 mapping.opd_rate = found;
                 break;
@@ -18822,7 +18855,7 @@ Claims & Billing Assurance Desk
 
         // 5. Dynamic Bed Category Matching (Priority order: Specific ICU/NICU/PICU/ICCU/HDU/Suite/Semi FIRST so generic General/Private never steals ICU!)
         const configuredBedCats = window.getApolloBedCategories();
-        const usedCols = new Set([mapping.id, mapping.name, mapping.department, mapping.category].filter(x => x !== undefined && x >= 0));
+        const usedCols = new Set([mapping.id, mapping.name, mapping.department, mapping.category, mapping.from_unit, mapping.to_unit, mapping.uomid].filter(x => x !== undefined && x >= 0));
         if (mapping.opd_rate >= 0) usedCols.add(mapping.opd_rate);
         if (mapping.ipd_rate >= 0) usedCols.add(mapping.ipd_rate);
 
@@ -18886,7 +18919,7 @@ Claims & Billing Assurance Desk
         });
 
         // 5b. Auto-discover ANY additional hospital bed/ward numeric rate columns in the Excel file!
-        const bedColHintRegex = /\b(ward|room|bed|cabin|icu|iccu|ccu|micu|sicu|nicu|picu|hdu|sdu|ctvs|neuro|suite|deluxe|semi|single|private|twin|triple|sharing|economy|isolation|day\s*care|daycare|opd|emergency|triage|recovery|burn|transplant|bmt|executive|platinum|maharaja|general|multi)\b/i;
+        const bedColHintRegex = /\b(ward|room|bed|cabin|icu|iccu|ccu|micu|sicu|nicu|picu|hdu|sdu|ctvs|neuro|suite|deluxe|delux|semi|semiprivate|single|private|twin|triple|sharing|economy|isolation|day\s*care|daycare|opd|emergency|triage|recovery|burn|transplant|bmt|executive|platinum|maharaja|general|multi)\b/i;
         for (let i = 0; i < lowerHeaders.length; i++) {
             if (usedCols.has(i) || isExcludedHeader(lowerHeaders[i])) continue;
             const rawHdr = String(headers[i] || '').trim();
@@ -18925,23 +18958,7 @@ Claims & Billing Assurance Desk
             mapping.standard_rate = bestRateCol;
         }
 
-        // 7. Find Usage-Period Slot columns (FROM_UNIT / TO_UNIT / UOMID) & Validity metadata
-        const fromUnitAliases = ['from_unit', 'from unit', 'fromunit', 'slot_from', 'slot from', 'min_unit', 'start_unit', 'from_min', 'from_hr'];
-        const toUnitAliases = ['to_unit', 'to unit', 'tounit', 'slot_to', 'slot to', 'max_unit', 'end_unit', 'to_min', 'to_hr'];
-        const uomIdAliases = ['uomid', 'uom_id', 'uom id', 'slot_uom', 'slot_unit', 'usage_uom'];
-
-        for (const alias of fromUnitAliases) {
-            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date'));
-            if (found !== -1 && found !== mapping.name && found !== mapping.id) { mapping.from_unit = found; break; }
-        }
-        for (const alias of toUnitAliases) {
-            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date') && !h.includes('from'));
-            if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.from_unit) { mapping.to_unit = found; break; }
-        }
-        for (const alias of uomIdAliases) {
-            const found = lowerHeaders.findIndex(h => h === alias || h.includes(alias));
-            if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.from_unit && found !== mapping.to_unit) { mapping.uomid = found; break; }
-        }
+        // 7. Find remaining Unit & Validity metadata (FROM_UNIT / TO_UNIT / UOMID were already pre-detected before code/rate scoring)
         for (const alias of unitAliases) {
             const found = lowerHeaders.findIndex((h, idx) => (h === alias || h.includes(alias)) && idx !== mapping.from_unit && idx !== mapping.to_unit && idx !== mapping.uomid);
             if (found !== -1 && found !== mapping.name && found !== mapping.id) { mapping.unit = found; break; }
