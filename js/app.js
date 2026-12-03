@@ -210,10 +210,11 @@
             candidates.push(cand);
         };
 
-        // 1. Dynamic folder / deployed SOCs strictly belonging to this hospital unit (NEVER another hospital, NEVER global, NEVER payer_tpa)
+        // 1. Dynamic folder / deployed SOCs strictly belonging to this hospital unit (NEVER another hospital, NEVER global, NEVER payer_tpa, NEVER disabled)
         const allDeps = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
         allDeps.forEach(dep => {
             if (!dep || dep.is_legacy_migrated) return;
+            if (typeof isSOCDisabled === 'function' && isSOCDisabled(dep)) return;
             const depUnit = dep.unit_code || dep.target_scope || '';
             if (depUnit === 'global' || depUnit === 'all' || dep.target_scope === 'global' || dep.target_scope === 'all') return;
             const depCanonical = (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[depUnit]) ? UNIT_FOLDER_ALIASES[depUnit] : depUnit;
@@ -3855,11 +3856,89 @@
         return Array.from(byId.values());
     }
 
+    function getDisabledSOCMap() {
+        try {
+            const raw = localStorage.getItem('apollo_disabled_socs_v1');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') return parsed;
+            }
+        } catch(e) {}
+        return {};
+    }
+
+    function isSOCDisabled(dep) {
+        if (!dep) return false;
+        const map = getDisabledSOCMap();
+        const idKey = dep.deployment_id || '';
+        const fileKey = dep.file_name || '';
+        if (idKey && typeof map[idKey] === 'boolean') return map[idKey];
+        if (fileKey && typeof map[fileKey] === 'boolean') return map[fileKey];
+        return Boolean(dep.manifest_disabled || dep.disabled || dep.status === 'DISABLED');
+    }
+    window.isSOCDisabled = isSOCDisabled;
+
+    function rebuildActiveUnitTariffBindings() {
+        const allDeps = getAllMergedDeployments();
+        const nextByUnit = {};
+        const nextMapByUnit = {};
+        allDeps.forEach(dep => {
+            if (!dep || dep.is_legacy_migrated || isSOCDisabled(dep)) return;
+            const recs = (window.TARIFF_DEPLOYED_BY_ID && dep.deployment_id && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) || null;
+            if (!Array.isArray(recs) || recs.length === 0) return;
+            const recMap = (window.MAP_DEPLOYED_BY_ID && dep.deployment_id && window.MAP_DEPLOYED_BY_ID[dep.deployment_id]) || buildTariffIndexMap(recs);
+            const units = Array.isArray(dep.target_units) && dep.target_units.length > 0
+                ? dep.target_units
+                : (dep.unit_code ? [dep.unit_code] : (dep.target_scope ? [dep.target_scope] : []));
+            units.forEach(uCode => {
+                if (!uCode) return;
+                nextByUnit[uCode] = recs;
+                nextMapByUnit[uCode] = recMap;
+            });
+        });
+        window.TARIFF_DEPLOYED_BY_UNIT = nextByUnit;
+        window.MAP_DEPLOYED_BY_UNIT = nextMapByUnit;
+    }
+
+    window.toggleSOCDisabled = function(deploymentId) {
+        if (!deploymentId) return;
+        const allDeps = getAllMergedDeployments();
+        const dep = allDeps.find(d => d && d.deployment_id === deploymentId);
+        if (!dep) {
+            showToast('SOC schedule not found.', 'warning');
+            return;
+        }
+        const currentlyDisabled = isSOCDisabled(dep);
+        const nextDisabled = !currentlyDisabled;
+        const map = getDisabledSOCMap();
+        map[dep.deployment_id] = nextDisabled;
+        if (dep.file_name) map[dep.file_name] = nextDisabled;
+        try {
+            localStorage.setItem('apollo_disabled_socs_v1', JSON.stringify(map));
+        } catch(e) {}
+
+        rebuildActiveUnitTariffBindings();
+        if (typeof renderCentralDeploymentTable === 'function') renderCentralDeploymentTable();
+        if (typeof updateValidationSourceOptions === 'function') updateValidationSourceOptions();
+        if (typeof updateMasterSourceOptions === 'function') updateMasterSourceOptions();
+        if (typeof applyFiltersAndSort === 'function') applyFiltersAndSort();
+        if (typeof window.syncUnitDropdowns === 'function') window.syncUnitDropdowns();
+        if (typeof window.refreshOverrideDepartments === 'function') window.refreshOverrideDepartments();
+
+        const title = dep.soc_name || dep.file_name || deploymentId;
+        if (nextDisabled) {
+            showToast(`Disabled "${title}" — excluded from Billing Audits, Fallback Chain, and Tariff Explorer. Click Enable anytime to reactivate.`, 'warning');
+        } else {
+            showToast(`Re-enabled "${title}" — now active for Billing Audits and Tariff Explorer.`, 'success');
+        }
+    };
+
     function getDeployedSOCMeta(unitCode) {
         const deployments = getAllMergedDeployments();
         return deployments.filter(dep => {
             if (!dep) return false;
             if (dep.is_legacy_migrated) return false;
+            if (isSOCDisabled(dep)) return false;
             if (unitCode === 'all') return true;
             if (dep.target_scope === unitCode) return true;
             if (dep.unit_code === unitCode) return true;
@@ -15379,6 +15458,7 @@
                             financial_year: typeof entry === 'object' ? entry.financial_year : null,
                             legacy_var: typeof entry === 'object' ? entry.legacy_var : null,
                             legacy_aliases: typeof entry === 'object' ? entry.legacy_aliases : null,
+                            disabled: typeof entry === 'object' ? Boolean(entry.disabled || entry.status === 'DISABLED') : false,
                             url: `tariffs/${folderCode}/${encodeURIComponent(fname)}`,
                             fallbackRawUrl: makeRawUrl(fname)
                         });
@@ -15545,12 +15625,16 @@
                     total_records: normRecs.length,
                     deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
                     deployed_at: effDate,
-                    status: 'ACTIVE_DEPLOYED',
+                    status: entry.disabled ? 'DISABLED' : 'ACTIVE_DEPLOYED',
+                    manifest_disabled: Boolean(entry.disabled),
                     from_folder: true
                 };
 
                 bindDeployedRecordsToMemory(depObj, normRecs);
                 window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
+                if (typeof rebuildActiveUnitTariffBindings === 'function' && isSOCDisabled(depObj)) {
+                    rebuildActiveUnitTariffBindings();
+                }
                 loadedDeps.push(depObj);
             }
 
@@ -17428,29 +17512,50 @@ Claims & Billing Assurance Desk
             return;
         }
 
-        if (countBadge) countBadge.textContent = `${deployments.length} Deployments Active`;
+        const activeCount = deployments.filter(d => !isSOCDisabled(d)).length;
+        const disabledCount = deployments.length - activeCount;
+        if (countBadge) {
+            countBadge.textContent = disabledCount > 0
+                ? `${activeCount} Active · ${disabledCount} Disabled`
+                : `${activeCount} Deployments Active`;
+        }
 
+        const ghRepo = (window.APOLLO_CONFIG && window.APOLLO_CONFIG.GITHUB_TARIFF_REPO) || 'dhanashekharan/Revenue-Audit';
         let html = '';
         deployments.slice().reverse().forEach(dep => {
+            const disabled = isSOCDisabled(dep);
             const dateStr = dep.deployed_at ? new Date(dep.deployed_at).toLocaleString('en-IN') : '—';
             const targetCode = (dep.target_scope !== 'all' && !dep.target_scope.startsWith('cluster_')) ? dep.target_scope : (dep.target_units && dep.target_units.length > 0 ? dep.target_units[0] : 'bhubaneswar');
+            const statusHtml = disabled
+                ? `<span style="background: rgba(245, 158, 11, 0.16); color: #f59e0b; font-weight: 800; font-size: 0.7rem; padding: 0.15rem 0.5rem; border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.38);">⏸ DISABLED</span>`
+                : `<span style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-weight: 800; font-size: 0.7rem; padding: 0.15rem 0.5rem; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.3);">DEPLOYED &amp; ACTIVE</span>`;
+            const toggleBtnHtml = disabled
+                ? `<button type="button" onclick="window.toggleSOCDisabled('${escapeHtml(dep.deployment_id)}')" class="export-btn" style="padding: 0.2rem 0.55rem; font-size: 0.72rem; background: rgba(16, 185, 129, 0.14); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.38); margin-right: 0.3rem; font-weight: 700;" title="Re-enable this SOC for Billing Audits and Tariff Explorer">▶️ Enable</button>`
+                : `<button type="button" onclick="window.toggleSOCDisabled('${escapeHtml(dep.deployment_id)}')" class="export-btn" style="padding: 0.2rem 0.55rem; font-size: 0.72rem; background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.38); margin-right: 0.3rem; font-weight: 700;" title="Disable this SOC so it is excluded from Billing Audits, Fallback Chain, and Tariff Explorer">⏸️ Disable</button>`;
+            const manageBtnHtml = dep.from_folder && dep.file_name
+                ? `<a href="https://github.com/${escapeHtml(ghRepo)}/blob/main/${escapeHtml(dep.file_name)}" target="_blank" rel="noopener noreferrer" class="export-btn" style="padding: 0.2rem 0.5rem; font-size: 0.72rem; background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); text-decoration: none;" title="Open file in GitHub (to delete permanently from repository)">🔗 GitHub</a>`
+                : `<button type="button" onclick="window.deleteCentralDeployment('${escapeHtml(dep.deployment_id)}')" class="export-btn" style="padding: 0.2rem 0.5rem; font-size: 0.72rem; background: rgba(239, 68, 68, 0.1); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.3);" title="Decommission & delete this local deployment">🗑️ Delete</button>`;
+            const auditBtnHtml = disabled
+                ? ''
+                : `<button type="button" onclick="window.switchToAuditWorkspaceWithTariff('${escapeHtml(targetCode)}')" class="export-btn" style="padding: 0.2rem 0.5rem; font-size: 0.72rem; background: rgba(16, 185, 129, 0.1); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.3); margin-right: 0.3rem;" title="Audit bills against this unit in workspace">🎯 Audit</button>`;
             html += `
-                <tr style="border-bottom: 1px solid var(--border); transition: background 0.15s;">
+                <tr style="border-bottom: 1px solid var(--border); transition: background 0.15s; ${disabled ? 'opacity: 0.62; background: rgba(245, 158, 11, 0.04);' : ''}">
                     <td style="padding: 0.5rem 0.75rem; font-family: monospace; font-weight: 700; color: var(--primary); font-size: 0.75rem;">${escapeHtml(dep.deployment_id || 'DEP-AHEL')}</td>
                     <td style="padding: 0.5rem 0.75rem; font-weight: 700; color: var(--text-main); font-size: 0.78rem;">
-                        <div style="font-weight: 800; color: var(--text-main); font-size: 0.82rem;">
+                        <div style="font-weight: 800; color: var(--text-main); font-size: 0.82rem; ${disabled ? 'text-decoration: line-through;' : ''}">
                             ${escapeHtml(formatSOCDisplayTitle(dep.soc_name, dep.version, dep.effective_date || dep.deployed_at, null, false))}
                         </div>
                         ${dep.file_name ? `<div style="font-size: 0.69rem; color: var(--text-muted);">File: ${escapeHtml(dep.file_name)}</div>` : ''}
                     </td>
                     <td style="padding: 0.5rem 0.75rem; font-size: 0.76rem; color: var(--text-muted);"><span style="background: var(--bg-page); border: 1px solid var(--border); padding: 0.15rem 0.45rem; border-radius: 4px; font-weight: 600;">${escapeHtml(dep.target_scope_title || dep.target_scope || 'All 65+ Units')}</span></td>
-                    <td style="padding: 0.5rem 0.75rem; text-align: right; font-weight: 700; color: var(--success); font-size: 0.78rem;">${(dep.total_records || 0).toLocaleString()} items</td>
+                    <td style="padding: 0.5rem 0.75rem; text-align: right; font-weight: 700; color: ${disabled ? 'var(--text-muted)' : 'var(--success)'}; font-size: 0.78rem;">${(dep.total_records || 0).toLocaleString()} items</td>
                     <td style="padding: 0.5rem 0.75rem; font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(dep.deployed_by || 'Corporate Admin')}</td>
                     <td style="padding: 0.5rem 0.75rem; font-size: 0.74rem; color: var(--text-muted);">${dateStr}</td>
-                    <td style="padding: 0.5rem 0.75rem; text-align: center;"><span style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-weight: 800; font-size: 0.7rem; padding: 0.15rem 0.5rem; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.3);">DEPLOYED &amp; ACTIVE</span></td>
+                    <td style="padding: 0.5rem 0.75rem; text-align: center;">${statusHtml}</td>
                     <td style="padding: 0.5rem 0.75rem; text-align: right; white-space: nowrap;">
-                        <button type="button" onclick="window.switchToAuditWorkspaceWithTariff('${escapeHtml(targetCode)}')" class="export-btn" style="padding: 0.2rem 0.5rem; font-size: 0.72rem; background: rgba(16, 185, 129, 0.1); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.3); margin-right: 0.35rem;" title="Audit bills against this unit in workspace">🎯 Audit</button>
-                        <button type="button" onclick="window.deleteCentralDeployment('${escapeHtml(dep.deployment_id)}')" class="export-btn" style="padding: 0.2rem 0.5rem; font-size: 0.72rem; background: rgba(239, 68, 68, 0.1); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.3);" title="Decommission & delete this tariff deployment">🗑️ Delete</button>
+                        ${auditBtnHtml}
+                        ${toggleBtnHtml}
+                        ${manageBtnHtml}
                     </td>
                 </tr>
             `;
