@@ -2431,10 +2431,15 @@
                 unitDeps.forEach(dep => {
                     const recs = (window.TARIFF_DEPLOYED_BY_ID && dep && window.TARIFF_DEPLOYED_BY_ID[dep.deployment_id]) || [];
                     recs.forEach(r => {
-                        const k = String(r.id || r.code || '') + '|' + (dep.soc_name || '');
+                        const slotKey = (r.from_unit !== null && r.from_unit !== undefined) ? `${r.from_unit}-${r.to_unit ?? ''}-${r.uomid || ''}` : '';
+                        const k = String(r.id || r.code || '') + '|' + slotKey + '|' + (dep.soc_name || '');
                         if (!seenKeys.has(k)) {
                             seenKeys.add(k);
-                            unitSourceRecs.push({ ...r, _socLabel: dep.soc_name || r.source || '' });
+                            const baseName = String(r.name || r.description || '').trim();
+                            const slotLabel = (r.from_unit !== null && r.from_unit !== undefined && r.to_unit !== null && r.to_unit !== undefined)
+                                ? `${baseName} [${r.from_unit}–${r.to_unit} ${r.uomid || 'M'}]`
+                                : baseName;
+                            unitSourceRecs.push({ ...r, name: slotLabel, _socLabel: dep.soc_name || r.source || '' });
                         }
                     });
                 });
@@ -4397,38 +4402,144 @@
         showToast(`Active Unit Room Categories switched: ${cats.length} official bed types loaded for ${String(unitCode || '').toUpperCase()}.`, 'info');
     };
 
-    // Build case- & prefix-tolerant lookup map for an individual hospital's SOC
+    // Build case- & prefix-tolerant lookup map for an individual hospital's SOC (with multi-slot _slabs grouping!)
     function buildTariffIndexMap(records) {
         const mapObj = {};
         const secondaryNumMap = {};
+        const slabsByKey = {};
         if (!Array.isArray(records)) return mapObj;
+
+        const hasSlotBounds = (rec) => rec && (
+            (rec.from_unit !== null && rec.from_unit !== undefined && rec.from_unit !== '') ||
+            (rec.to_unit !== null && rec.to_unit !== undefined && rec.to_unit !== '')
+        );
+
+        const registerKey = (targetMap, key, rec) => {
+            if (!key) return;
+            if (hasSlotBounds(rec)) {
+                if (!slabsByKey[key]) slabsByKey[key] = [];
+                slabsByKey[key].push(rec);
+                if (!targetMap[key]) targetMap[key] = rec;
+            } else {
+                targetMap[key] = rec;
+            }
+        };
+
         records.forEach(r => {
             if (!r) return;
             const rawId = String(r.id || r.code || r.service_code || '').trim();
             if (!rawId) return;
-            mapObj[rawId] = r;
+            registerKey(mapObj, rawId, r);
             const upperRaw = rawId.toUpperCase();
-            mapObj[upperRaw] = r;
+            if (upperRaw !== rawId) registerKey(mapObj, upperRaw, r);
             const clean = rawId.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
             if (clean) {
-                mapObj[clean] = r;
-                mapObj[clean.toUpperCase()] = r;
+                if (clean !== rawId && clean !== upperRaw) registerKey(mapObj, clean, r);
+                const cleanUpper = clean.toUpperCase();
+                if (cleanUpper !== rawId && cleanUpper !== upperRaw && cleanUpper !== clean) registerKey(mapObj, cleanUpper, r);
                 const unpad = clean.replace(/^0+/, '');
                 if (unpad) {
-                    mapObj[unpad] = r;
-                    mapObj[unpad.toUpperCase()] = r;
+                    if (unpad !== clean && unpad !== rawId) registerKey(mapObj, unpad, r);
+                    const unpadUpper = unpad.toUpperCase();
+                    if (unpadUpper !== unpad && unpadUpper !== cleanUpper && unpadUpper !== upperRaw) registerKey(mapObj, unpadUpper, r);
                 }
                 const numTail = clean.replace(/^[a-zA-Z]+-?\s*/, '').replace(/^0+/, '').trim();
-                if (numTail && numTail !== clean && !secondaryNumMap[numTail]) {
-                    secondaryNumMap[numTail] = r;
+                if (numTail && numTail !== clean) {
+                    if (hasSlotBounds(r)) {
+                        if (!secondaryNumMap[numTail]) secondaryNumMap[numTail] = { ...r, _slabs: [] };
+                        if (!Array.isArray(secondaryNumMap[numTail]._slabs)) secondaryNumMap[numTail]._slabs = [];
+                        secondaryNumMap[numTail]._slabs.push(r);
+                    } else if (!secondaryNumMap[numTail]) {
+                        secondaryNumMap[numTail] = r;
+                    }
                 }
             }
         });
+
+        // Attach sorted _slabs arrays for any multi-slot SERVICE_CODE (e.g., OT 2103, Equipment 1980)
+        for (const key in slabsByKey) {
+            const sortedSlabs = slabsByKey[key].slice().sort((a, b) => Number(a.from_unit || 0) - Number(b.from_unit || 0));
+            const baseRec = mapObj[key] || sortedSlabs[0];
+            mapObj[key] = { ...baseRec, _slabs: sortedSlabs };
+        }
         // Add numeric tail fallbacks only when they don't overwrite an exact code in the same SOC
         for (const k in secondaryNumMap) {
-            if (!mapObj[k]) mapObj[k] = secondaryNumMap[k];
+            if (!mapObj[k]) {
+                const cand = secondaryNumMap[k];
+                if (cand && Array.isArray(cand._slabs)) {
+                    cand._slabs.sort((a, b) => Number(a.from_unit || 0) - Number(b.from_unit || 0));
+                }
+                mapObj[k] = cand;
+            }
         }
         return mapObj;
+    }
+
+    // Dynamic Usage-Period Slot Resolver (FROM_UNIT / TO_UNIT / UOMID: M=Min, H=Hr, D=Day, S=Sec)
+    function resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity) {
+        if (!match) return null;
+        const slabs = (Array.isArray(match._slabs) && match._slabs.length > 0)
+            ? match._slabs
+            : ((match.from_unit !== null && match.from_unit !== undefined) || (match.to_unit !== null && match.to_unit !== undefined) ? [match] : null);
+        if (!slabs || slabs.length === 0) return null;
+
+        const rawUom = String(slabs[0].uomid || match.uomid || 'M').trim().toUpperCase();
+        let divisorMs = 60 * 1000; // default M (Minutes)
+        let uomLabel = 'min';
+        if (rawUom === 'H' || rawUom === 'HR' || rawUom === 'HRS' || rawUom === 'HOUR' || rawUom === 'HOURS') {
+            divisorMs = 3600 * 1000;
+            uomLabel = 'hr';
+        } else if (rawUom === 'D' || rawUom === 'DAY' || rawUom === 'DAYS') {
+            divisorMs = 24 * 3600 * 1000;
+            uomLabel = 'day';
+        } else if (rawUom === 'S' || rawUom === 'SEC' || rawUom === 'SECS' || rawUom === 'SECOND' || rawUom === 'SECONDS') {
+            divisorMs = 1000;
+            uomLabel = 'sec';
+        }
+
+        let usageVal = null;
+        let usageSource = '';
+        const start = (typeof parseExcelDate === 'function') ? parseExcelDate(startDateVal) : null;
+        const end = (typeof parseExcelDate === 'function') ? parseExcelDate(endDateVal) : null;
+        if (start && end && end > start) {
+            const rawDur = (end - start) / divisorMs;
+            // Round up fractional units slightly above boundary (e.g. 30.2 min -> 31 min -> 31-60 slot) while preserving exact boundaries (30.0 -> 30)
+            usageVal = Math.abs(rawDur - Math.round(rawDur)) < 1e-6 ? Math.round(rawDur) : Math.ceil(rawDur);
+            usageSource = 'Start/End Duration';
+        } else if (quantity !== null && quantity !== undefined && !isNaN(Number(quantity)) && Number(quantity) > 0) {
+            usageVal = Number(quantity);
+            usageSource = 'Billed Qty';
+        } else {
+            usageVal = Number(slabs[0].from_unit || 0);
+            usageSource = 'Default First Slot';
+        }
+
+        let matchedSlab = slabs.find(s => {
+            const lo = (s.from_unit !== null && s.from_unit !== undefined && s.from_unit !== '') ? Number(s.from_unit) : 0;
+            const hi = (s.to_unit !== null && s.to_unit !== undefined && s.to_unit !== '') ? Number(s.to_unit) : Infinity;
+            return usageVal >= lo && usageVal <= hi;
+        });
+
+        let exceededMax = false;
+        if (!matchedSlab) {
+            const sorted = slabs.slice().sort((a, b) => Number(a.from_unit || 0) - Number(b.from_unit || 0));
+            const firstLo = Number(sorted[0].from_unit || 0);
+            if (usageVal < firstLo) {
+                matchedSlab = sorted[0];
+            } else {
+                matchedSlab = sorted[sorted.length - 1];
+                exceededMax = true;
+            }
+        }
+
+        return {
+            slab: matchedSlab,
+            usageVal,
+            uomCode: rawUom,
+            uomLabel,
+            usageSource,
+            exceededMax
+        };
     }
 
     function lookupTariffInMap(socMap, serviceIdRaw, serviceId, unpaddedServiceId) {
@@ -7246,7 +7357,31 @@
                         const isDayCareItem = isDayCare || nameUpper.includes("DAY CARE") || nameUpper.includes("DAYCARE");
                         const isTriageItem = nameUpper.includes("TRIAGE") || deptLower.includes("triage") || rateType.toLowerCase().includes("triage");
 
-                        if ((activeSOC === TARIFF_2021 || activeSOC === TARIFF_2021_IOCL) && (isDayCareItem || isTriageItem)) {
+                        // Check if active uploaded/folder SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST!
+                        const activeSlotMapCheck = (isUploadedOrDeployedSOC || isIsolatedUnit)
+                            ? ((activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
+                            : null;
+                        const activeSlotMatch = activeSlotMapCheck ? lookupTariffInMap(activeSlotMapCheck, serviceIdRaw, serviceId, unpaddedServiceId) : null;
+                        const hasExplicitActiveSlot = Boolean(activeSlotMatch && (
+                            (Array.isArray(activeSlotMatch._slabs) && activeSlotMatch._slabs.length > 0) ||
+                            (activeSlotMatch.from_unit !== null && activeSlotMatch.from_unit !== undefined)
+                        ));
+
+                        if (hasExplicitActiveSlot) {
+                            const slotRes = resolveSlotSlabForUsage(activeSlotMatch, startDateVal, endDateVal, quantity);
+                            if (slotRes && slotRes.slab) {
+                                const dynRes = resolveDynamicSOCRate(slotRes.slab, isOpAudit, roomCategory, cleanedRoom);
+                                expectedTariff = dynRes.rate;
+                                const loTxt = slotRes.slab.from_unit ?? 0;
+                                const hiTxt = slotRes.slab.to_unit ?? '∞';
+                                if (expectedTariff !== null) {
+                                    explanation += ` [SLOT ${loTxt}–${hiTxt} ${slotRes.uomCode}] Usage: ${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource}) → Resolved rate ₹${expectedTariff} (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                    if (slotRes.exceededMax) {
+                                        explanation += ` [Note: Usage exceeded highest defined slot ${loTxt}–${hiTxt} ${slotRes.uomCode}]`;
+                                    }
+                                }
+                            }
+                        } else if ((activeSOC === TARIFF_2021 || activeSOC === TARIFF_2021_IOCL) && (isDayCareItem || isTriageItem)) {
                             let start = parseExcelDate(startDateVal);
                             let end = parseExcelDate(endDateVal);
                             let durationHours = null;
@@ -7542,11 +7677,22 @@
                                         explanation += isOpAudit ? ` Resolved ${socLabel} OPD rate.` : ` Resolved ${socLabel} (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
                                     }
                                 } else if (isUploadedOrDeployedSOC || isIsolatedUnit || match.is_soc_imported || (match.rates && typeof match.rates === 'object' && Object.keys(match.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
-                                    // Dynamic multi-bed & ICU resolution (works for ALL custom & standard bed categories!)
-                                    const dynRes = resolveDynamicSOCRate(match, isOpAudit, roomCategory, cleanedRoom);
+                                    // Dynamic usage-period slot + multi-bed & ICU resolution
+                                    const slotRes = resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity);
+                                    const targetRec = (slotRes && slotRes.slab) ? slotRes.slab : match;
+                                    const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom);
                                     expectedTariff = dynRes.rate;
                                     if (expectedTariff !== null) {
-                                        explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                        if (slotRes && slotRes.slab) {
+                                            const loTxt = slotRes.slab.from_unit ?? 0;
+                                            const hiTxt = slotRes.slab.to_unit ?? '∞';
+                                            explanation += ` [SLOT ${loTxt}–${hiTxt} ${slotRes.uomCode}] Usage: ${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource}) → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            if (slotRes.exceededMax) {
+                                                explanation += ` [Note: Usage exceeded max slot ${loTxt}–${hiTxt} ${slotRes.uomCode}]`;
+                                            }
+                                        } else {
+                                            explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                        }
                                     }
                                 } else {
                                     if (match.rates) {
@@ -7562,8 +7708,8 @@
                                     }
                                 }
 
-                                // Universal Time-Based Multiplier across all units & ingested SOCs
-                                if (expectedTariff !== null && match && !explanation.includes('[TIME-BASED]')) {
+                                // Universal Time-Based Multiplier across all units & ingested SOCs (skip if already resolved via explicit slot!)
+                                if (expectedTariff !== null && match && !explanation.includes('[TIME-BASED]') && !explanation.includes('[SLOT ')) {
                                     const socItemName = (match.name || '').toUpperCase();
                                     const socUnit = String(match.unit || '').toUpperCase();
                                     const isPerHour = match.time_unit === 'hour' || /\/\s*HOUR|PER\s+HOUR|CHG\/HR|CHG\s*\/\s*HOUR|\/\s*HR|\bHOURLY\b/.test(socItemName) || /\bHOUR|HR\b/.test(socUnit);
@@ -18002,6 +18148,28 @@ Claims & Billing Assurance Desk
         const canonicalRecords = [];
 
         // Precompute mapped bed definitions ONCE before looping (50x faster & ~80% less RAM on 60,000-row Excel files!)
+        const expandSlashBedAliases = (rawHeader) => {
+            const out = [];
+            const txt = String(rawHeader || '').trim();
+            if (!txt) return out;
+            const normFull = normalizeBedKey(txt);
+            if (normFull) out.push(normFull);
+            if (txt.includes('/')) {
+                txt.split('/').forEach(part => {
+                    const p = normalizeBedKey(part);
+                    if (!p) return;
+                    out.push(p);
+                    if (p === 'SEMIPRIVATE') out.push('SEMI PRIVATE');
+                    if (p === 'SPL SEMI PRIVATE' || p === 'SPL SEMIPRIVATE') out.push('SPECIAL SEMI PRIVATE');
+                    if (p === 'DELUX') out.push('DELUXE');
+                    if (p === 'DELUX SINDOORI') out.push('DELUX SINDOORI BLOCK');
+                    if (p === 'DAY CARE') out.push('DAYCARE');
+                    if (p === 'STANDARD') out.push('STANDARD BED');
+                });
+            }
+            return Array.from(new Set(out));
+        };
+
         const activeBedCatsOnce = window.getApolloBedCategories();
         const mappedBedDefs = [];
         for (let bi = 0; bi < activeBedCatsOnce.length; bi++) {
@@ -18015,7 +18183,8 @@ Claims & Billing Assurance Desk
                     label: catDef.label,
                     upperLabel: catDef.label.toUpperCase(),
                     cleanLabel: normalizeBedKey(catDef.label),
-                    origHdr: normalizeBedKey(headerRow[colIdx])
+                    origHdr: normalizeBedKey(headerRow[colIdx]),
+                    splitAliases: expandSlashBedAliases(headerRow[colIdx])
                 });
             }
         }
@@ -18029,6 +18198,7 @@ Claims & Billing Assurance Desk
                     colIdx: colIdx,
                     hdrName: hdrName,
                     normHdr: normHdr,
+                    splitAliases: expandSlashBedAliases(hdrName),
                     isIcu: /ICU|CRITICAL|INTENSIVE|ICCU|CCU|HDU|NICU|PICU/i.test(normHdr)
                 });
             }
@@ -18073,6 +18243,12 @@ Claims & Billing Assurance Desk
                     ratesMap[bd.upperLabel] = val;
                     if (bd.cleanLabel && bd.cleanLabel !== bd.upperLabel) ratesMap[bd.cleanLabel] = val;
                     if (bd.origHdr && ratesMap[bd.origHdr] === undefined) ratesMap[bd.origHdr] = val;
+                    if (Array.isArray(bd.splitAliases) && bd.splitAliases.length > 1) {
+                        bd.splitAliases.forEach(al => {
+                            if (ratesMap[al] === undefined) ratesMap[al] = val;
+                            if (dynamicBedRates[al] === undefined) dynamicBedRates[al] = val;
+                        });
+                    }
                     allBedValues.push(val);
 
                     // Sync canonical fields
@@ -18095,6 +18271,12 @@ Claims & Billing Assurance Desk
                         dynamicBedRates[cd.hdrName] = val;
                     }
                     if (cd.normHdr) ratesMap[cd.normHdr] = val;
+                    if (Array.isArray(cd.splitAliases) && cd.splitAliases.length > 1) {
+                        cd.splitAliases.forEach(al => {
+                            if (ratesMap[al] === undefined) ratesMap[al] = val;
+                            if (dynamicBedRates[al] === undefined) dynamicBedRates[al] = val;
+                        });
+                    }
                     allBedValues.push(val);
                     if (icuRate === null && cd.isIcu) {
                         icuRate = val;
@@ -18102,8 +18284,11 @@ Claims & Billing Assurance Desk
                 }
             }
 
-            // Extract Time & Validity metadata
+            // Extract Time, Usage-Slot (FROM_UNIT / TO_UNIT / UOMID) & Validity metadata
             const unitVal = (mapping.unit !== undefined && mapping.unit >= 0) ? cleanString(row[mapping.unit]) : '';
+            const fromUnitVal = (mapping.from_unit !== undefined && mapping.from_unit >= 0) ? parseNumericRate(row[mapping.from_unit]) : null;
+            const toUnitVal = (mapping.to_unit !== undefined && mapping.to_unit >= 0) ? parseNumericRate(row[mapping.to_unit]) : null;
+            const uomIdVal = (mapping.uomid !== undefined && mapping.uomid >= 0) ? cleanString(row[mapping.uomid]).toUpperCase() : '';
             const effFromVal = (mapping.effective_from !== undefined && mapping.effective_from >= 0) ? cleanString(row[mapping.effective_from]) : '';
             const effToVal = (mapping.effective_to !== undefined && mapping.effective_to >= 0) ? cleanString(row[mapping.effective_to]) : '';
 
@@ -18135,14 +18320,15 @@ Claims & Billing Assurance Desk
                 }
             }
 
-            // Time variation analysis (hourly, daily, per minute, or tiered slabs)
+            // Time variation analysis (hourly, daily, per minute, or usage-period tiered slots/slabs)
+            const hasExplicitSlot = (fromUnitVal !== null || toUnitVal !== null);
             const textToScan = `${name} ${unitVal} ${cat}`.toUpperCase();
-            const isPerHour = /\/\s*HOUR|PER\s*HOUR|CHG\s*\/\s*HR|\/\s*HR|\bHOURLY\b/i.test(textToScan);
-            const isPerDay = /\/\s*DAY|PER\s*DAY|\/\s*DAY|DAILY|PER\s*NURSE\s*PER\s*DAY/i.test(textToScan);
-            const isPerMin = /\/\s*MIN|PER\s*MIN|MINUTELY/i.test(textToScan);
-            const isSlab = /\b(?:1\s*TO\s*3|3\s*TO\s*6|6\s*TO\s*12|12\s*TO\s*23|HOURLY\s*SLAB|SLAB)\b/i.test(textToScan);
+            const isPerHour = !hasExplicitSlot && /\/\s*HOUR|PER\s*HOUR|CHG\s*\/\s*HR|\/\s*HR|\bHOURLY\b/i.test(textToScan);
+            const isPerDay = !hasExplicitSlot && /\/\s*DAY|PER\s*DAY|\/\s*DAY|DAILY|PER\s*NURSE\s*PER\s*DAY/i.test(textToScan);
+            const isPerMin = !hasExplicitSlot && /\/\s*MIN|PER\s*MIN|MINUTELY/i.test(textToScan);
+            const isSlab = hasExplicitSlot || /\b(?:1\s*TO\s*3|3\s*TO\s*6|6\s*TO\s*12|12\s*TO\s*23|HOURLY\s*SLAB|SLAB)\b/i.test(textToScan);
             const isTimeBased = isPerHour || isPerDay || isPerMin || isSlab;
-            const timeUnit = isPerHour ? 'hour' : (isPerDay ? 'day' : (isPerMin ? 'min' : (isSlab ? 'slab' : null)));
+            const timeUnit = isSlab ? 'slab' : (isPerHour ? 'hour' : (isPerDay ? 'day' : (isPerMin ? 'min' : null)));
 
             const providedRates = [stdRate, dynamicOpdRate, ipdRate, gwRate, semiRate, pvtRate, execRate, suiteRate, icuRate, ...allBedValues].filter(r => r !== null && !isNaN(r));
             const hasAnyRate = providedRates.length > 0;
@@ -18186,7 +18372,10 @@ Claims & Billing Assurance Desk
                 bed_rates: dynamicBedRates,
                 has_room_rates: hasRoomRates,
                 currency: currency,
-                unit: unitVal || unit,
+                unit: unitVal || (hasExplicitSlot ? 'Per Slot' : unit),
+                from_unit: fromUnitVal,
+                to_unit: toUnitVal,
+                uomid: uomIdVal || null,
                 is_time_based: isTimeBased,
                 time_unit: timeUnit,
                 is_slab: isSlab,
@@ -18413,6 +18602,9 @@ Claims & Billing Assurance Desk
             suite_rate: -1,
             icu_rate: -1,
             unit: -1,
+            from_unit: -1,
+            to_unit: -1,
+            uomid: -1,
             effective_from: -1,
             effective_to: -1
         };
@@ -18424,7 +18616,8 @@ Claims & Billing Assurance Desk
             'sno', 'sl_no', 'sl no', 'sr no', 'sr.', 'unit', 'qty', 'quantity', 'status',
             'schedule', 'sched', 'slab', 'tier', 'grade', 'pct', 'percent', 'percentage',
             'cgst', 'sgst', 'igst', 'cess', 'ratio', 'factor', 'hsn', 'sac',
-            'effective', 'valid', 'expiry', 'date', 'remark', 'remarks', 'note', 'notes'
+            'effective', 'valid', 'expiry', 'date', 'remark', 'remarks', 'note', 'notes',
+            'from unit', 'to unit', 'from_unit', 'to_unit', 'fromunit', 'tounit', 'uomid', 'uom_id', 'uom', 'slot'
         ];
 
         const primaryIdAliases = [
@@ -18732,9 +18925,25 @@ Claims & Billing Assurance Desk
             mapping.standard_rate = bestRateCol;
         }
 
-        // 7. Find Time & Validity metadata (Unit/UOM, Effective Dates)
-        for (const alias of unitAliases) {
+        // 7. Find Usage-Period Slot columns (FROM_UNIT / TO_UNIT / UOMID) & Validity metadata
+        const fromUnitAliases = ['from_unit', 'from unit', 'fromunit', 'slot_from', 'slot from', 'min_unit', 'start_unit', 'from_min', 'from_hr'];
+        const toUnitAliases = ['to_unit', 'to unit', 'tounit', 'slot_to', 'slot to', 'max_unit', 'end_unit', 'to_min', 'to_hr'];
+        const uomIdAliases = ['uomid', 'uom_id', 'uom id', 'slot_uom', 'slot_unit', 'usage_uom'];
+
+        for (const alias of fromUnitAliases) {
+            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date'));
+            if (found !== -1 && found !== mapping.name && found !== mapping.id) { mapping.from_unit = found; break; }
+        }
+        for (const alias of toUnitAliases) {
+            const found = lowerHeaders.findIndex(h => (h === alias || h.includes(alias)) && !h.includes('effective') && !h.includes('valid') && !h.includes('date') && !h.includes('from'));
+            if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.from_unit) { mapping.to_unit = found; break; }
+        }
+        for (const alias of uomIdAliases) {
             const found = lowerHeaders.findIndex(h => h === alias || h.includes(alias));
+            if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.from_unit && found !== mapping.to_unit) { mapping.uomid = found; break; }
+        }
+        for (const alias of unitAliases) {
+            const found = lowerHeaders.findIndex((h, idx) => (h === alias || h.includes(alias)) && idx !== mapping.from_unit && idx !== mapping.to_unit && idx !== mapping.uomid);
             if (found !== -1 && found !== mapping.name && found !== mapping.id) { mapping.unit = found; break; }
         }
         for (const alias of effFromAliases) {
@@ -18866,6 +19075,9 @@ Claims & Billing Assurance Desk
             { key: 'category', label: 'Category / Service Type' },
             { key: 'standard_rate', label: 'Base / Standard Rate (₹)' },
             { key: 'unit', label: 'Billing Unit / UOM (e.g. /hr, /day)' },
+            { key: 'from_unit', label: 'Slot From Unit (e.g. 0, 31, 1441)' },
+            { key: 'to_unit', label: 'Slot To Unit (e.g. 30, 60, 1440)' },
+            { key: 'uomid', label: 'Slot UOMID (M=Min, H=Hr, D=Day)' },
             { key: 'effective_from', label: 'Effective From (Date)' },
             { key: 'effective_to', label: 'Effective To (Date)' }
         ];
@@ -19240,11 +19452,14 @@ Claims & Billing Assurance Desk
                     </div>
                 `;
             }
-            if (rec.is_time_based) {
+            if (rec.is_time_based || rec.from_unit !== null && rec.from_unit !== undefined) {
+                const slotBadgeText = (rec.from_unit !== null && rec.from_unit !== undefined && rec.to_unit !== null && rec.to_unit !== undefined)
+                    ? `⏱ ${rec.from_unit}–${rec.to_unit} ${rec.uomid || 'M'}`
+                    : `⏱ /${rec.time_unit || 'time'}`;
                 rateDetails += `
                     <div style="display: flex; gap: 3px; justify-content: flex-end; margin-top: 2px;">
                         <span style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.65rem; padding: 1px 4px; border-radius: 3px; font-weight: 700;">
-                            ⏱ /${rec.time_unit || 'time'}
+                            ${slotBadgeText}
                         </span>
                     </div>
                 `;
@@ -19536,6 +19751,10 @@ Claims & Billing Assurance Desk
             if (r.icu !== null && r.icu !== undefined) outRec.icu = r.icu;
             if (Object.keys(cleanRates).length > 0) outRec.rates = cleanRates;
             if (r.unit && r.unit !== 'Per Quantity') outRec.unit = r.unit;
+            if (r.from_unit !== null && r.from_unit !== undefined) outRec.from_unit = r.from_unit;
+            if (r.to_unit !== null && r.to_unit !== undefined) outRec.to_unit = r.to_unit;
+            if (r.uomid) outRec.uomid = r.uomid;
+            if (r.is_slab) outRec.is_slab = true;
             if (r.is_time_based) { outRec.is_time_based = true; outRec.time_unit = r.time_unit; }
             if (r.effective_from) outRec.effective_from = r.effective_from;
             if (r.effective_to) outRec.effective_to = r.effective_to;
@@ -19569,7 +19788,7 @@ Claims & Billing Assurance Desk
         let storageFormat = 'object';
         if (compactRecords.length > 200) {
             storageFormat = 'tabular';
-            const scalarCandidateCols = ['id', 'name', 'department', 'category', 'standard_rate', 'opd_rate', 'sharing_4', 'sharing_2', 'single', 'executive', 'suite', 'icu', 'unit', 'is_time_based', 'time_unit', 'effective_from', 'effective_to'];
+            const scalarCandidateCols = ['id', 'name', 'department', 'category', 'standard_rate', 'opd_rate', 'sharing_4', 'sharing_2', 'single', 'executive', 'suite', 'icu', 'unit', 'from_unit', 'to_unit', 'uomid', 'is_slab', 'is_time_based', 'time_unit', 'effective_from', 'effective_to'];
             const presentScalars = [];
             const presentBedsSet = new Set();
             for (let i = 0; i < compactRecords.length; i++) {
@@ -20038,6 +20257,9 @@ Claims & Billing Assurance Desk
             'SERVICE_NAME',
             'DEPARTMENT',
             'CATEGORY',
+            'FROM_UNIT',
+            'TO_UNIT',
+            'UOMID',
             'BASE_RATE',
             ...bedHeaders,
             'BILLING_UNIT',
@@ -20048,11 +20270,14 @@ Claims & Billing Assurance Desk
 
         const makeBedVals = (base) => activeBedCats.map((c, idx) => Math.round(base * (1 + (idx % 6) * 0.1)));
         const sampleRows = [
-            ['CONS001', 'OPD General Consultation', 'CONSULTATION', 'OPD', 500, ...activeBedCats.map(() => 500), 'Per Visit', '2026-04-01', '2027-03-31', 'Standard initial visit'],
-            ['LAB1001', 'Complete Blood Count (CBC)', 'PATHOLOGY', 'LABORATORY', 350, ...makeBedVals(350), 'Per Test', '2026-04-01', '2027-03-31', 'Routine hematology'],
-            ['A1204', 'ULTRASOUND - WHOLE ABDOMEN', 'RADIOLOGY', 'IMAGING', 2200, ...makeBedVals(2200), 'Per Scan', '2026-04-01', '2027-03-31', 'Multi-bed ultrasound tariff'],
-            ['BED001', 'Room Rent / Bed Charges', 'ACCOMMODATION', 'ROOM_RENT', 2900, ...makeBedVals(2900), 'Per Day', '2026-04-01', '2027-03-31', 'Inpatient bed accommodation per day'],
-            ['ICU4001', 'Ventilator Charges per Hour', 'INTENSIVE CARE', 'EQUIPMENT', 500, ...activeBedCats.map(() => 500), 'Per Hour', '2026-04-01', '2027-03-31', 'Mechanical ventilation hourly']
+            ['CONS001', 'OPD General Consultation', 'CONSULTATION', 'OPD', '', '', '', 500, ...activeBedCats.map(() => 500), 'Per Visit', '2026-04-01', '2027-03-31', 'Standard initial visit (leave FROM_UNIT/TO_UNIT/UOMID blank for non-slot items)'],
+            ['LAB1001', 'Complete Blood Count (CBC)', 'PATHOLOGY', 'LABORATORY', '', '', '', 350, ...makeBedVals(350), 'Per Test', '2026-04-01', '2027-03-31', 'Routine hematology'],
+            ['A1204', 'ULTRASOUND - WHOLE ABDOMEN', 'RADIOLOGY', 'IMAGING', '', '', '', 2200, ...makeBedVals(2200), 'Per Scan', '2026-04-01', '2027-03-31', 'Multi-bed ultrasound tariff'],
+            ['BED001', 'Room Rent / Bed Charges', 'ACCOMMODATION', 'ROOM_RENT', '', '', '', 2900, ...makeBedVals(2900), 'Per Day', '2026-04-01', '2027-03-31', 'Inpatient bed accommodation per day'],
+            ['2103', 'OPERATION THEATRE CHARGES', 'OT', 'OT CHARGES - SLOT', 0, 30, 'M', '', ...makeBedVals(13900), 'Per Slot', '2026-04-01', '2027-03-31', 'OT slot 0-30 minutes (M=Min, H=Hr, D=Day)'],
+            ['2103', 'OPERATION THEATRE CHARGES', 'OT', 'OT CHARGES - SLOT', 31, 60, 'M', '', ...makeBedVals(27700), 'Per Slot', '2026-04-01', '2027-03-31', 'OT slot 31-60 minutes (repeat same SERVICE_CODE for each slot)'],
+            ['1980', 'ACER ROTATION MATTRESS', 'EQUIPMENT', 'MEDICAL EQUIPMENT SLOT', 0, 1440, 'M', '', ...activeBedCats.map(() => 16200), 'Per Slot', '2026-04-01', '2027-03-31', 'Equipment slot 0-1440 minutes (24 hrs)'],
+            ['1980', 'ACER ROTATION MATTRESS', 'EQUIPMENT', 'MEDICAL EQUIPMENT SLOT', 1441, 2880, 'M', '', ...activeBedCats.map(() => 32200), 'Per Slot', '2026-04-01', '2027-03-31', 'Equipment slot 1441-2880 minutes (48 hrs)']
         ];
 
         const wsData = [templateHeaders, ...sampleRows];
@@ -20120,6 +20345,9 @@ Claims & Billing Assurance Desk
                 rowObj['ICU (₹)'] = rec.icu ?? '';
             }
             rowObj['Billing Unit'] = rec.unit || 'Per Quantity';
+            rowObj['From Unit'] = (rec.from_unit !== null && rec.from_unit !== undefined) ? rec.from_unit : '';
+            rowObj['To Unit'] = (rec.to_unit !== null && rec.to_unit !== undefined) ? rec.to_unit : '';
+            rowObj['UOMID'] = rec.uomid || '';
             rowObj['Time-Based'] = rec.is_time_based ? `Yes (/${rec.time_unit || 'time'})` : 'No';
             rowObj['Effective From'] = rec.effective_from || '';
             rowObj['Effective To'] = rec.effective_to || '';
