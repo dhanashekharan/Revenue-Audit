@@ -13,6 +13,18 @@
                         "effective_date":  "2026-12-02",
                         "total_records":  2332,
                         "uploaded_at":  "2026-12-02T16:37:41Z"
+                    },
+                    {
+                        "file":  "chennai_greams__apollo_chennai_greams_soc_niva_bupa_2025_27__v3__2026-12-03.json",
+                        "name":  "Apollo chennai greams SOC   Niva Bupa   2025 27",
+                        "version":  "v3",
+                        "tariff_type":  "payer_tpa",
+                        "financial_year":  "2025-26",
+                        "unit_code":  "chennai_greams",
+                        "unit_name":  "Apollo Hospitals - Greams Road, Chennai (Main Flagship)",
+                        "effective_date":  "2026-12-03",
+                        "total_records":  2332,
+                        "uploaded_at":  "2026-12-03T05:25:41Z"
                     }
                 ]
 }
