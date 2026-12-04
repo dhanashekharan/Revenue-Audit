@@ -4168,6 +4168,9 @@
                 selectedBillFiles.push(file);
             }
         }
+        if (typeof prescanBillServiceTypes === 'function') {
+            prescanBillServiceTypes(selectedBillFiles);
+        }
         
         // Auto-detect HDFC Ergo files to set validation source
         let detectedHdfc = false;
@@ -13795,12 +13798,56 @@
     window.refreshOverrideDepartments = refreshOverrideDepartments;
 
     const DEFAULT_APOLLO_SERVICE_TYPES = [
-        'Investigations', 'Procedures', 'Consultations', 'Bed Charges', 'Room Rent',
-        'Operation Theatre', 'OT Charges', 'Medical Equipment', 'Nursing Charges',
-        'Diagnostics', 'Radiology', 'Pathology', 'Laboratory', 'Cardiology',
-        'Blood Bank', 'Dialysis', 'Physiotherapy', 'Pharmacy', 'Consumables',
-        'Implants', 'Packages', 'Emergency', 'Ambulance', 'Dietary', 'Miscellaneous'
+        'Non Invasive Procedure', 'Invasive Procedure', 'Surgical Procedure', 'Diagnostic Procedure',
+        'Investigations', 'Procedures', 'Consultations', 'Doctor Consultation', 'Visiting Consultant',
+        'Bed Charges', 'Room Rent', 'Room & Nursing Charges', 'Nursing Charges',
+        'Operation Theatre', 'OT Charges', 'Anaesthesia Charges', 'Surgeon Charges',
+        'Medical Equipment', 'Diagnostics', 'Radiology', 'Pathology', 'Laboratory',
+        'Cardiology', 'Blood Bank', 'Dialysis', 'Physiotherapy', 'Pharmacy',
+        'Consumables', 'Medical Consumables', 'Implants', 'Packages',
+        'Emergency', 'Ambulance', 'Dietary', 'Miscellaneous'
     ];
+
+    window._prescannedBillServiceTypes = [];
+    async function prescanBillServiceTypes(files) {
+        if (!Array.isArray(files) || files.length === 0 || typeof XLSX === 'undefined') return;
+        const found = new Set(window._prescannedBillServiceTypes || []);
+        const stAliases = ['servicetypename', 'service_type_name', 'servicetype', 'service_type', 'servicecategorytype', 'service_category_type', 'servicecategory', 'service_category'];
+        try {
+            for (let f = 0; f < files.length; f++) {
+                const buf = await readFileAsArrayBuffer(files[f]);
+                const wb = XLSX.read(buf, { type: 'array', sheetRows: 1500 });
+                for (const sName of wb.SheetNames) {
+                    const sheet = wb.Sheets[sName];
+                    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+                    let stCol = -1, hdrIdx = -1;
+                    for (let r = 0; r < Math.min(rows.length, 15); r++) {
+                        const row = rows[r];
+                        if (!Array.isArray(row)) continue;
+                        for (let c = 0; c < row.length; c++) {
+                            const h = String(row[c] || '').toLowerCase().replace(/[\s_\-\(\)\.\#\/]/g, '');
+                            if (stAliases.includes(h)) { stCol = c; hdrIdx = r; break; }
+                        }
+                        if (stCol !== -1) break;
+                    }
+                    if (stCol !== -1) {
+                        for (let r = hdrIdx + 1; r < rows.length; r++) {
+                            const v = String(rows[r]?.[stCol] || '').trim();
+                            if (v && v.length > 1 && v.length < 80 && !/^\d+$/.test(v)) found.add(v);
+                        }
+                    }
+                }
+            }
+            window._prescannedBillServiceTypes = Array.from(found);
+            if (typeof refreshOverrideServiceTypes === 'function') refreshOverrideServiceTypes();
+        } catch (e) {
+            console.warn('Bill service type prescan skipped:', e);
+        }
+    }
+
+    function normalizeServiceTypeKey(val) {
+        return String(val || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
 
     function refreshOverrideServiceTypes() {
         const typesMap = new Map();
@@ -13821,7 +13868,10 @@
             });
         });
 
-        // 2. From currently loaded billing files (rawBillData) & audited rows
+        // 2. From currently loaded billing files (prescan + rawBillData) & audited rows
+        if (Array.isArray(window._prescannedBillServiceTypes)) {
+            window._prescannedBillServiceTypes.forEach(addType);
+        }
         if (Array.isArray(rawBillData) && rawBillData.length > 0) {
             for (let i = 0; i < rawBillData.length; i++) {
                 const it = rawBillData[i];
@@ -13859,16 +13909,15 @@
 
     function isServiceTypeExcluded(serviceTypeName, deptName, socCategory) {
         if (!Array.isArray(window.excludedServiceTypes) || window.excludedServiceTypes.length === 0) return null;
-        const candidates = [serviceTypeName, socCategory, deptName]
-            .map(v => String(v || '').trim())
-            .filter(Boolean);
-        if (candidates.length === 0) return null;
+        const stNorm = normalizeServiceTypeKey(serviceTypeName);
+        const catNorm = normalizeServiceTypeKey(socCategory);
+        if (!stNorm && !catNorm) return null;
         for (const ex of window.excludedServiceTypes) {
-            const exLow = String(ex || '').trim().toLowerCase();
-            if (!exLow) continue;
-            // Exact match against Service Type Name (primary) or SOC Category
-            if (serviceTypeName && String(serviceTypeName).trim().toLowerCase() === exLow) return ex;
-            if (!serviceTypeName && socCategory && String(socCategory).trim().toLowerCase() === exLow) return ex;
+            const exNorm = normalizeServiceTypeKey(ex);
+            if (!exNorm) continue;
+            // Exact normalized match (case/hyphen/space-tolerant: "Non Invasive Procedure" == "Non-Invasive Procedure")
+            if (stNorm && stNorm === exNorm) return ex;
+            if (!stNorm && catNorm && catNorm === exNorm) return ex;
         }
         return null;
     }
@@ -13881,9 +13930,9 @@
                 const n = Number(window.customServiceTypeDiscounts[cand]);
                 if (!isNaN(n)) return { discount: n, matchedType: cand };
             }
-            const low = cand.toLowerCase();
+            const candNorm = normalizeServiceTypeKey(cand);
             for (const k in window.customServiceTypeDiscounts) {
-                if (k.trim().toLowerCase() === low && window.customServiceTypeDiscounts[k] !== '') {
+                if (normalizeServiceTypeKey(k) === candNorm && window.customServiceTypeDiscounts[k] !== '') {
                     const n = Number(window.customServiceTypeDiscounts[k]);
                     if (!isNaN(n)) return { discount: n, matchedType: k };
                 }
