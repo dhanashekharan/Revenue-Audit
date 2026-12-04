@@ -7824,7 +7824,7 @@
                             const simpleRoom = toSimpleRoom(cleanedRoom);
                             expectedTariff = MONITORING_CHARGES[cleanedRoom] || MONITORING_CHARGES[simpleRoom];
                             explanation += ` Resolved Monitoring for ${cleanedRoom}.`;
-                        } else if (isHourlyServiceItem(serviceId, serviceIdRaw, nameUpper, deptLower)) {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && isHourlyServiceItem(serviceId, serviceIdRaw, nameUpper, deptLower)) {
                             let start = parseExcelDate(startDateVal);
                             let end = parseExcelDate(endDateVal);
                             
@@ -7919,7 +7919,7 @@
                             } else {
                                 expectedTariff = baseRate;
                             }
-                        } else if (serviceId === "2103" || nameUpper.includes("OPERATION THEATRE CHARGES") || nameUpper.includes("OPERATION THEATRE CHARGE")) {
+                        } else if (!isUploadedOrDeployedSOC && !isIsolatedUnit && (serviceId === "2103" || nameUpper.includes("OPERATION THEATRE CHARGES") || nameUpper.includes("OPERATION THEATRE CHARGE"))) {
                             if (activeBU === "kolkata") {
                                 let start = parseExcelDate(startDateVal);
                                 let end = parseExcelDate(endDateVal);
@@ -8870,6 +8870,9 @@
         let pharmacyNos = 0;
         let pharmacyVal = 0;
         
+        let excludedStNos = 0;
+        let excludedStVal = 0;
+        
         let nodiscNos = 0;
 
         auditedRows.forEach(row => {
@@ -8916,6 +8919,10 @@
             } else if (row.status === "Ignored (Pharmacy)") {
                 ignoredCount++;
                 pharmacyNos++;
+            } else if (row.status === "Ignored (Excluded Service Type)" || row.isIgnored) {
+                ignoredCount++;
+                excludedStNos++;
+                excludedStVal += (row.billedRate || 0);
             }
         });
 
@@ -8951,7 +8958,7 @@
         if (brickUndercharged) brickUndercharged.textContent = shortNos.toLocaleString();
         if (brickNotfound) brickNotfound.textContent = notfoundNos.toLocaleString();
         if (brickIgnored) {
-            const totalExceptionsNos = roundNos + packageNos + consumablesNos + zeroNos + editableNos + pharmacyNos;
+            const totalExceptionsNos = roundNos + packageNos + consumablesNos + zeroNos + editableNos + pharmacyNos + excludedStNos;
             brickIgnored.textContent = totalExceptionsNos.toLocaleString();
         }
         if (brickErrors) brickErrors.textContent = errorsNos.toLocaleString();
@@ -8987,10 +8994,14 @@
         document.getElementById('sum-editable-val').textContent = '₹0';
         document.getElementById('sum-pharmacy-nos').textContent = pharmacyNos.toLocaleString();
         document.getElementById('sum-pharmacy-val').textContent = '₹0';
+        const exclStNosEl = document.getElementById('sum-excludedst-nos');
+        const exclStValEl = document.getElementById('sum-excludedst-val');
+        if (exclStNosEl) exclStNosEl.textContent = excludedStNos.toLocaleString();
+        if (exclStValEl) exclStValEl.textContent = '₹' + Math.round(excludedStVal).toLocaleString('en-IN');
 
-        const totalExceptionsNos = roundNos + packageNos + consumablesNos + zeroNos + editableNos + pharmacyNos;
+        const totalExceptionsNos = roundNos + packageNos + consumablesNos + zeroNos + editableNos + pharmacyNos + excludedStNos;
         document.getElementById('sum-tolexcept-nos').textContent = totalExceptionsNos.toLocaleString();
-        document.getElementById('sum-tolexcept-val').textContent = '₹' + Math.round(roundVal).toLocaleString('en-IN');
+        document.getElementById('sum-tolexcept-val').textContent = '₹' + Math.round(roundVal + excludedStVal).toLocaleString('en-IN');
 
         document.getElementById('sum-nodisc-nos').textContent = nodiscNos.toLocaleString();
         document.getElementById('sum-nodisc-val').textContent = '—';
@@ -13270,6 +13281,7 @@
                 if (excType === 'zero') return row.status === "Ignored (Zero Rated)";
                 if (excType === 'editable') return row.status === "Ignored (editable)";
                 if (excType === 'roundoff') return row.status === "Round Off Difference";
+                if (excType === 'excluded_st') return row.status === "Ignored (Excluded Service Type)";
                 return true;
             });
         }
