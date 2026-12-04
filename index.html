@@ -1863,9 +1863,12 @@
                         </div>
                         <!-- Exclude Specific Service Types -->
                         <div style="margin-top: 0.45rem; padding-top: 0.5rem; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 0.35rem;">
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;">
                                 <span style="font-size: 0.68rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px;">Exclude Specific Service Types</span>
-                                <button type="button" id="btn-clear-excluded-servicetypes" style="display:none; background:none; border:none; color:var(--danger); font-size:0.65rem; font-weight:700; cursor:pointer; padding:0;">Clear All</button>
+                                <div style="display: flex; gap: 0.5rem; align-items: center;">
+                                    <button type="button" id="btn-reset-excluded-servicetypes" title="Restore Apollo 16-item default ServiceTypeName exclusions" style="background:none; border:none; color:var(--primary); font-size:0.65rem; font-weight:700; cursor:pointer; padding:0;">Reset Defaults</button>
+                                    <button type="button" id="btn-clear-excluded-servicetypes" style="display:none; background:none; border:none; color:var(--danger); font-size:0.65rem; font-weight:700; cursor:pointer; padding:0;">Clear All</button>
+                                </div>
                             </div>
                             <div style="display: flex; gap: 0.35rem; align-items: center;">
                                 <input type="text" id="input-exclude-servicetype" list="datalist-service-types" placeholder="Select or type Service Type to exclude..." class="form-control" style="padding: 0.25rem 0.5rem; font-size: 0.74rem; flex: 1; border-radius: 6px; border: 1px solid var(--border); background-color: var(--bg-card); color: var(--text-main);">
@@ -4179,7 +4182,7 @@
 <script src="revenue_assurance_engine.js?v=2.5.7"></script>
 <script src="revenue_assurance_dashboard.js?v=2.5.7"></script>
 
-<script src="js/app.js?v=2.6.6"></script>
+<script src="js/app.js?v=2.6.7"></script>
 
 <!-- ENTERPRISE FACILITY DIRECTORY & IAM SCRIPT -->
 <script>

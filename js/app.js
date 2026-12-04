@@ -5384,11 +5384,42 @@
     }
     window.isActualRoomRentItem = isActualRoomRentItem;
 
-    function getDiscountCategory(deptLower, nameUpper, serviceId) {
+    function getDiscountCategory(deptLower, nameUpper, serviceId, serviceTypeName = '') {
         if (!deptLower) deptLower = '';
         if (!nameUpper) nameUpper = '';
         const dLower = deptLower.toLowerCase().trim();
         const nUpper = nameUpper.toUpperCase().trim();
+        const stNorm = (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(serviceTypeName)
+            : String(serviceTypeName || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+        // 0. Explicit ServiceTypeName priority (MedMantra authoritative category — prevents "Pulmonary Function Lab" from misclassifying "Non Invasive Procedure" as Investigations, and ensures Cardiology ECG/ECHO & Blood Bank Cross Matching with ServiceTypeName="Investigations" get Investigations discount!)
+        if (stNorm) {
+            if (stNorm === 'investigations' || stNorm === 'investigation' || stNorm === 'profile' || stNorm === 'diagnostics' || stNorm === 'laboratory' || stNorm === 'pathology') {
+                return "Lab";
+            }
+            if (stNorm === 'radiology') {
+                return "Radiology";
+            }
+            if (stNorm === 'non invasive procedure' || stNorm === 'non invasive procedures' || stNorm === 'invasive procedures' || stNorm === 'invasive procedure' || stNorm === 'procedures' || stNorm === 'procedure' || stNorm === 'cath lab procedures' || stNorm === 'cathlab charges' || stNorm === 'surgical procedure' || stNorm === 'diagnostic procedure' || stNorm === 'ot charges' || stNorm === 'operation theatre') {
+                return "Procedures";
+            }
+            if (stNorm === 'room rent' || stNorm === 'bed charges' || stNorm === 'room & nursing charges') {
+                return "Room";
+            }
+            if (stNorm === 'consultation' || stNorm === 'consultations' || stNorm === 'doctor consultation' || stNorm === 'visiting consultant' || stNorm === 'professional charges') {
+                return "Consultations";
+            }
+            if (stNorm.includes('pharmacy') || stNorm.includes('consumable')) {
+                return "Pharmacy";
+            }
+            if (stNorm === 'emergency services' || stNorm === 'emergency') {
+                return "Emergency";
+            }
+            if (stNorm === 'equipment' || stNorm === 'medical equipment' || stNorm === 'physiotherapy' || stNorm === 'nursing and hospitals utilities' || stNorm === 'nursing charges' || stNorm === 'registration' || stNorm === 'vaccination' || stNorm === 'cssd' || stNorm === 'assessment service' || stNorm === 'medical administration' || stNorm === 'medical services' || stNorm === 'nutritional and functional assessment charges' || stNorm === 'blood bank' || stNorm === 'dialysis') {
+                return "Others";
+            }
+        }
 
         // 1. Consumables / Materials
         if (dLower === 'consumables' || nUpper.includes('CONSUMABLE') || dLower.includes('material')) {
@@ -5417,7 +5448,7 @@
             dLower.includes('laboratory') || dLower.includes('pathology') || 
             dLower.includes('microbiology') || dLower.includes('biochemistry') || 
             dLower.includes('bio-chemistry') || dLower.includes('bio chemistry') || 
-            dLower.includes('biochem') || dLower.includes('hematology') || 
+            dLower.includes('biochem') || dLower.includes('hematology') || dLower.includes('haematology') || 
             dLower.includes('lab') || dLower.includes('path') || 
             dLower.includes('investigation') || dLower.includes('inv') ||
             nUpper.includes('PROFILE') || nUpper.includes('PANEL') ||
@@ -8418,7 +8449,7 @@
                     }
                     
                     const isActualRoomRent = isActualRoomRentItem(nameUpper, serviceIdRaw || serviceId, deptLower);
-                    const serviceCat = getDiscountCategory(deptLower, nameUpper, serviceIdRaw || serviceId);
+                    const serviceCat = getDiscountCategory(deptLower, nameUpper, serviceIdRaw || serviceId, serviceTypeName);
                     const manualCatDisc = getManualDiscountForCategory(serviceCat);
 
                     // 3. Room Rent Category MOU discount priority:
@@ -12791,7 +12822,7 @@
             const deptStr = item.dept || '';
             const deptLower = deptStr.toLowerCase().trim();
             const nameUpper = (item.serviceName || '').toUpperCase().trim();
-            const sCat = getDiscountCategory(deptLower, nameUpper, item.serviceId);
+            const sCat = getDiscountCategory(deptLower, nameUpper, item.serviceId, item.serviceTypeName || '');
             const isActualRoomRent = isActualRoomRentItem(nameUpper, item.serviceId, deptLower);
             const manualCatDisc = getManualDiscountForCategory(sCat);
 
@@ -13931,15 +13962,41 @@
     }
     window.refreshOverrideDepartments = refreshOverrideDepartments;
 
+    // Official 35 Apollo MedMantra ServiceTypeNames (19 Included + 16 Excluded from Inclusions and Exclusions List)
     const DEFAULT_APOLLO_SERVICE_TYPES = [
-        'Non Invasive Procedure', 'Invasive Procedure', 'Surgical Procedure', 'Diagnostic Procedure',
-        'Investigations', 'Procedures', 'Consultations', 'Doctor Consultation', 'Visiting Consultant',
-        'Bed Charges', 'Room Rent', 'Room & Nursing Charges', 'Nursing Charges',
-        'Operation Theatre', 'OT Charges', 'Anaesthesia Charges', 'Surgeon Charges',
-        'Medical Equipment', 'Diagnostics', 'Radiology', 'Pathology', 'Laboratory',
-        'Cardiology', 'Blood Bank', 'Dialysis', 'Physiotherapy', 'Pharmacy',
-        'Consumables', 'Medical Consumables', 'Implants', 'Packages',
-        'Emergency', 'Ambulance', 'Dietary', 'Miscellaneous'
+        // Included (19)
+        'Assessment Service', 'Cath Lab Procedures', 'Cathlab Charges', 'CSSD',
+        'Emergency Services', 'Equipment', 'Invasive Procedures', 'Investigations',
+        'Medical Administration', 'Medical Services', 'Non Invasive Procedure',
+        'Nursing and Hospitals Utilities', 'Nutritional and Functional Assessment Charges',
+        'OT Charges', 'Physiotherapy', 'Profile', 'Registration', 'Room Rent', 'Vaccination',
+        // Excluded by default (16)
+        'Cathlab Consumables', 'Consultation', 'Hospital services (others)', 'OT Consumables',
+        'OT Pharmacy', 'Other Consumable', 'Package Charges', 'Professional Charges',
+        'Ward Consumables', 'Ward consumables(OT stores)', 'Ward Pharmacy', 'IP Pharmacy',
+        'Food and Beverages', 'HK CONSUMABLES', 'Consumables', 'Counselling',
+        // Additional common hospital aliases
+        'Medical Equipment', 'Operation Theatre', 'Procedures', 'Bed Charges',
+        'Nursing Charges', 'Radiology', 'Pathology', 'Laboratory', 'Blood Bank', 'Dialysis', 'Pharmacy'
+    ];
+
+    const DEFAULT_EXCLUDED_SERVICE_TYPES = [
+        'Cathlab Consumables',
+        'Consultation',
+        'Hospital services (others)',
+        'OT Consumables',
+        'OT Pharmacy',
+        'Other Consumable',
+        'Package Charges',
+        'Professional Charges',
+        'Ward Consumables',
+        'Ward consumables(OT stores)',
+        'Ward Pharmacy',
+        'IP Pharmacy',
+        'Food and Beverages',
+        'HK CONSUMABLES',
+        'Consumables',
+        'Counselling'
     ];
 
     window._prescannedBillServiceTypes = [];
@@ -13980,7 +14037,13 @@
     }
 
     function normalizeServiceTypeKey(val) {
-        return String(val || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        return String(val || '')
+            .toLowerCase()
+            .replace(/\s*\(\s*/g, ' (')
+            .replace(/\s*\)\s*/g, ') ')
+            .replace(/[\-_\/]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
     }
 
     function refreshOverrideServiceTypes() {
@@ -14081,14 +14144,19 @@
             window.customDeptDiscounts = safeJsonParse(localStorage.getItem(`customDeptDiscounts_${activeUnit}`), {});
             window.customItemDiscounts = safeJsonParse(localStorage.getItem(`customItemDiscounts_${activeUnit}`), {});
             window.customServiceTypeDiscounts = safeJsonParse(localStorage.getItem(`customServiceTypeDiscounts_${activeUnit}`), {});
-            const rawExcl = safeJsonParse(localStorage.getItem(`excludedServiceTypes_${activeUnit}`), []);
-            window.excludedServiceTypes = Array.isArray(rawExcl) ? rawExcl : [];
+            const rawExclStr = localStorage.getItem(`excludedServiceTypes_${activeUnit}`);
+            if (rawExclStr === null) {
+                window.excludedServiceTypes = [...DEFAULT_EXCLUDED_SERVICE_TYPES];
+            } else {
+                const rawExcl = safeJsonParse(rawExclStr, null);
+                window.excludedServiceTypes = Array.isArray(rawExcl) ? rawExcl : [...DEFAULT_EXCLUDED_SERVICE_TYPES];
+            }
         } catch (e) {
             console.error("Error loading unit custom discounts:", e);
             window.customDeptDiscounts = {};
             window.customItemDiscounts = {};
             window.customServiceTypeDiscounts = {};
-            window.excludedServiceTypes = [];
+            window.excludedServiceTypes = [...DEFAULT_EXCLUDED_SERVICE_TYPES];
         }
         refreshOverrideDepartments();
         if (typeof renderItemDiscounts === 'function') renderItemDiscounts();
@@ -14099,7 +14167,7 @@
     window.customDeptDiscounts = {};
     window.customItemDiscounts = {};
     window.customServiceTypeDiscounts = {};
-    window.excludedServiceTypes = [];
+    window.excludedServiceTypes = [...DEFAULT_EXCLUDED_SERVICE_TYPES];
     let allDepartmentsList = [];
     let allServiceTypesList = [];
 
@@ -14232,6 +14300,7 @@
         const inputExclSt = document.getElementById('input-exclude-servicetype');
         const btnAddExclSt = document.getElementById('btn-add-exclude-servicetype');
         const btnClearExclSt = document.getElementById('btn-clear-excluded-servicetypes');
+        const btnResetExclSt = document.getElementById('btn-reset-excluded-servicetypes');
         const chipsExclSt = document.getElementById('excluded-servicetypes-chips');
 
         const addExcludedServiceType = () => {
@@ -14239,12 +14308,12 @@
             const val = inputExclSt.value.trim();
             if (!val) return;
             if (!Array.isArray(window.excludedServiceTypes)) window.excludedServiceTypes = [];
-            const already = window.excludedServiceTypes.some(x => x.toLowerCase() === val.toLowerCase());
+            const already = window.excludedServiceTypes.some(x => normalizeServiceTypeKey(x) === normalizeServiceTypeKey(val));
             if (!already) {
                 window.excludedServiceTypes.push(val);
                 const activeUnit = getActiveOverrideUnit();
                 localStorage.setItem(`excludedServiceTypes_${activeUnit}`, JSON.stringify(window.excludedServiceTypes));
-                if (!allServiceTypesList.some(s => s.toLowerCase() === val.toLowerCase())) {
+                if (!allServiceTypesList.some(s => normalizeServiceTypeKey(s) === normalizeServiceTypeKey(val))) {
                     allServiceTypesList.push(val);
                     allServiceTypesList.sort((a, b) => a.localeCompare(b));
                 }
@@ -14259,11 +14328,20 @@
                 if (e.key === 'Enter') { e.preventDefault(); addExcludedServiceType(); }
             });
         }
+        if (btnResetExclSt) {
+            btnResetExclSt.addEventListener('click', () => {
+                window.excludedServiceTypes = [...DEFAULT_EXCLUDED_SERVICE_TYPES];
+                const activeUnit = getActiveOverrideUnit();
+                localStorage.setItem(`excludedServiceTypes_${activeUnit}`, JSON.stringify(window.excludedServiceTypes));
+                renderExcludedServiceTypes();
+                if (typeof showToast === 'function') showToast(`Restored ${DEFAULT_EXCLUDED_SERVICE_TYPES.length} default Apollo Service Type exclusions.`, 'info');
+            });
+        }
         if (btnClearExclSt) {
             btnClearExclSt.addEventListener('click', () => {
                 window.excludedServiceTypes = [];
                 const activeUnit = getActiveOverrideUnit();
-                localStorage.removeItem(`excludedServiceTypes_${activeUnit}`);
+                localStorage.setItem(`excludedServiceTypes_${activeUnit}`, '[]');
                 renderExcludedServiceTypes();
             });
         }
