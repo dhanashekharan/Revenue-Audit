@@ -4465,11 +4465,18 @@
             }
         });
 
-        // Attach sorted _slabs arrays for any multi-slot SERVICE_CODE (e.g., OT 2103, Equipment 1980)
+        // Attach sorted _slabs arrays for any multi-slot SERVICE_CODE (e.g., OT 2103, Equipment 1980, Syringe Pump A2071)
         for (const key in slabsByKey) {
             const sortedSlabs = slabsByKey[key].slice().sort((a, b) => Number(a.from_unit || 0) - Number(b.from_unit || 0));
             const baseRec = mapObj[key] || sortedSlabs[0];
-            mapObj[key] = { ...baseRec, _slabs: sortedSlabs };
+            mapObj[key] = {
+                ...baseRec,
+                from_unit: baseRec.from_unit !== undefined && baseRec.from_unit !== null ? baseRec.from_unit : sortedSlabs[0].from_unit,
+                to_unit: baseRec.to_unit !== undefined && baseRec.to_unit !== null ? baseRec.to_unit : sortedSlabs[0].to_unit,
+                uomid: baseRec.uomid || sortedSlabs[0].uomid || null,
+                is_slab: true,
+                _slabs: sortedSlabs
+            };
         }
         // Add numeric tail fallbacks only when they don't overwrite an exact code in the same SOC
         for (const k in secondaryNumMap) {
@@ -18707,9 +18714,15 @@ Claims & Billing Assurance Desk
                 icu: rec.icu ?? null,
                 rates: rec.rates || {},
                 has_room_rates: rec.has_room_rates || (rec.rates && Object.keys(rec.rates).length > 0) || false,
+                from_unit: rec.from_unit !== undefined ? rec.from_unit : null,
+                to_unit: rec.to_unit !== undefined ? rec.to_unit : null,
+                uomid: rec.uomid || null,
+                is_slab: rec.is_slab || (rec.from_unit !== null && rec.from_unit !== undefined) || (rec.to_unit !== null && rec.to_unit !== undefined) || false,
                 is_time_based: rec.is_time_based || false,
                 time_unit: rec.time_unit || null,
                 unit: rec.unit || 'Per Quantity',
+                effective_from: rec.effective_from || null,
+                effective_to: rec.effective_to || null,
                 target_scope: targetScope,
                 target_units: resolvedUnits,
                 source: socName,
@@ -20477,9 +20490,12 @@ Claims & Billing Assurance Desk
                 rates: rec.rates || {},
                 bed_rates: rec.bed_rates || {},
                 has_room_rates: rec.has_room_rates || (rec.rates && Object.keys(rec.rates).length > 0) || false,
+                from_unit: rec.from_unit !== undefined ? rec.from_unit : null,
+                to_unit: rec.to_unit !== undefined ? rec.to_unit : null,
+                uomid: rec.uomid || null,
                 is_time_based: rec.is_time_based || false,
                 time_unit: rec.time_unit || null,
-                is_slab: rec.is_slab || false,
+                is_slab: rec.is_slab || (rec.from_unit !== null && rec.from_unit !== undefined) || (rec.to_unit !== null && rec.to_unit !== undefined) || false,
                 unit: rec.unit || 'Per Quantity',
                 effective_from: rec.effective_from || null,
                 effective_to: rec.effective_to || null,
