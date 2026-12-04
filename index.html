@@ -1861,6 +1861,19 @@
                                 Exclude Zero-Rated
                             </label>
                         </div>
+                        <!-- Exclude Specific Service Types -->
+                        <div style="margin-top: 0.45rem; padding-top: 0.5rem; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 0.35rem;">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <span style="font-size: 0.68rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px;">Exclude Specific Service Types</span>
+                                <button type="button" id="btn-clear-excluded-servicetypes" style="display:none; background:none; border:none; color:var(--danger); font-size:0.65rem; font-weight:700; cursor:pointer; padding:0;">Clear All</button>
+                            </div>
+                            <div style="display: flex; gap: 0.35rem; align-items: center;">
+                                <input type="text" id="input-exclude-servicetype" list="datalist-service-types" placeholder="Select or type Service Type to exclude..." class="form-control" style="padding: 0.25rem 0.5rem; font-size: 0.74rem; flex: 1; border-radius: 6px; border: 1px solid var(--border); background-color: var(--bg-card); color: var(--text-main);">
+                                <button type="button" id="btn-add-exclude-servicetype" style="background: rgba(239, 68, 68, 0.12); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 6px; padding: 0.25rem 0.55rem; font-size: 0.7rem; font-weight: 700; cursor: pointer; white-space: nowrap;">+ Exclude</button>
+                            </div>
+                            <datalist id="datalist-service-types"></datalist>
+                            <div id="excluded-servicetypes-chips" style="display: flex; flex-wrap: wrap; gap: 0.3rem; min-height: 0;"></div>
+                        </div>
                     </div>
 
                     <!-- Category-wise MOU Discounts -->
@@ -1899,6 +1912,7 @@
                             <!-- Toggle buttons -->
                             <div style="display: flex; gap: 0.15rem; background: rgba(245, 158, 11, 0.08); padding: 0.15rem; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.15);">
                                 <button id="btn-toggle-depts" type="button" style="background: #d97706; color: white; border: none; border-radius: 4px; padding: 0.15rem 0.4rem; font-size: 0.65rem; font-weight: 700; cursor: pointer;">Depts</button>
+                                <button id="btn-toggle-servicetypes" type="button" style="background: transparent; color: #d97706; border: none; border-radius: 4px; padding: 0.15rem 0.4rem; font-size: 0.65rem; font-weight: 700; cursor: pointer;">Service Types</button>
                                 <button id="btn-toggle-items" type="button" style="background: transparent; color: #d97706; border: none; border-radius: 4px; padding: 0.15rem 0.4rem; font-size: 0.65rem; font-weight: 700; cursor: pointer;">Items</button>
                             </div>
                             <!-- Clear All button -->
@@ -1918,6 +1932,27 @@
                                     </tr>
                                 </thead>
                                 <tbody id="list-override-depts">
+                                    <!-- Populated dynamically -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Service Type Name overrides -->
+                    <div id="tab-servicetypes-content" style="display: none; flex-direction: column; gap: 0.4rem;">
+                        <div style="display: flex; gap: 0.35rem; align-items: center;">
+                            <input type="text" id="search-override-servicetype" placeholder="Search or type Service Type Name..." class="form-control" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; flex: 1; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.2); background-color: var(--bg-card); color: var(--text-main);">
+                            <button type="button" id="btn-add-override-servicetype" title="Add typed Service Type Name" style="background: rgba(245, 158, 11, 0.14); color: #d97706; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; padding: 0.25rem 0.5rem; font-size: 0.68rem; font-weight: 700; cursor: pointer; white-space: nowrap;">+ Add</button>
+                        </div>
+                        <div style="height: 180px; overflow-y: auto; border: 1px solid rgba(245, 158, 11, 0.15); border-radius: 8px; background-color: var(--bg-card);">
+                            <table style="width: 100%; border-collapse: collapse; font-size: 0.72rem; table-layout: fixed;">
+                                <thead>
+                                    <tr style="border-bottom: 1px solid var(--border); text-align: left; background-color: var(--bg-hover); position: sticky; top: 0; z-index: 10;">
+                                        <th style="padding: 0.35rem 0.5rem; font-weight: 700; color: var(--text-muted); width: 70%;">Service Type Name</th>
+                                        <th style="padding: 0.35rem 0.5rem; font-weight: 700; color: var(--text-muted); text-align: center; width: 30%;">Discount %</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="list-override-servicetypes">
                                     <!-- Populated dynamically -->
                                 </tbody>
                             </table>
@@ -4144,7 +4179,7 @@
 <script src="revenue_assurance_engine.js?v=2.5.7"></script>
 <script src="revenue_assurance_dashboard.js?v=2.5.7"></script>
 
-<script src="js/app.js?v=2.6.3"></script>
+<script src="js/app.js?v=2.6.4"></script>
 
 <!-- ENTERPRISE FACILITY DIRECTORY & IAM SCRIPT -->
 <script>

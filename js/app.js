@@ -10,6 +10,8 @@
             if (key === 'brc_v2_customer_rate_overrides') return originalGetItem.call(localStorage, 'customer_rate_overrides_sandbox');
             if (key.startsWith('customDeptDiscounts_')) return originalGetItem.call(localStorage, key + '_sandbox');
             if (key.startsWith('customItemDiscounts_')) return originalGetItem.call(localStorage, key + '_sandbox');
+            if (key.startsWith('customServiceTypeDiscounts_')) return originalGetItem.call(localStorage, key + '_sandbox');
+            if (key.startsWith('excludedServiceTypes_')) return originalGetItem.call(localStorage, key + '_sandbox');
         }
         return originalGetItem.call(localStorage, key);
     };
@@ -20,6 +22,8 @@
             if (key === 'brc_v2_customer_rate_overrides') return originalSetItem.call(localStorage, 'customer_rate_overrides_sandbox', value);
             if (key.startsWith('customDeptDiscounts_')) return originalSetItem.call(localStorage, key + '_sandbox', value);
             if (key.startsWith('customItemDiscounts_')) return originalSetItem.call(localStorage, key + '_sandbox', value);
+            if (key.startsWith('customServiceTypeDiscounts_')) return originalSetItem.call(localStorage, key + '_sandbox', value);
+            if (key.startsWith('excludedServiceTypes_')) return originalSetItem.call(localStorage, key + '_sandbox', value);
         }
         return originalSetItem.call(localStorage, key, value);
     };
@@ -30,6 +34,8 @@
             if (key === 'brc_v2_customer_rate_overrides') return originalRemoveItem.call(localStorage, 'customer_rate_overrides_sandbox');
             if (key.startsWith('customDeptDiscounts_')) return originalRemoveItem.call(localStorage, key + '_sandbox');
             if (key.startsWith('customItemDiscounts_')) return originalRemoveItem.call(localStorage, key + '_sandbox');
+            if (key.startsWith('customServiceTypeDiscounts_')) return originalRemoveItem.call(localStorage, key + '_sandbox');
+            if (key.startsWith('excludedServiceTypes_')) return originalRemoveItem.call(localStorage, key + '_sandbox');
         }
         return originalRemoveItem.call(localStorage, key);
     };
@@ -4475,24 +4481,86 @@
         return mapObj;
     }
 
+    // Parse numeric or unit-annotated usage values (e.g. 800, "1,440", "800 M", "800 Minutes", "13.5 H", "2 Days") into target UOM ('M'|'H'|'D'|'S')
+    function normalizeSlotUomCode(rawUom) {
+        const u = String(rawUom || '').trim().toUpperCase();
+        if (!u) return 'M';
+        if (u === 'M' || u === 'MIN' || u === 'MINS' || u === 'MINUTE' || u === 'MINUTES' || /\bMIN(UTE)?S?\b/.test(u)) return 'M';
+        if (u === 'H' || u === 'HR' || u === 'HRS' || u === 'HOUR' || u === 'HOURS' || /\bH(OU)?RS?\b/.test(u)) return 'H';
+        if (u === 'D' || u === 'DAY' || u === 'DAYS' || /\bDAYS?\b/.test(u)) return 'D';
+        if (u === 'S' || u === 'SEC' || u === 'SECS' || u === 'SECOND' || u === 'SECONDS' || /\bSEC(OND)?S?\b/.test(u)) return 'S';
+        return 'M';
+    }
+
+    function parseSlotBoundNumber(val, fallback) {
+        if (val === null || val === undefined || val === '') return fallback;
+        if (typeof val === 'number') return isNaN(val) ? fallback : val;
+        const m = String(val).replace(/,/g, '').trim().match(/-?\d+(?:\.\d+)?/);
+        if (!m) return fallback;
+        const n = parseFloat(m[0]);
+        return isNaN(n) ? fallback : n;
+    }
+
+    function parseUsageDurationValue(rawVal, targetUomCode) {
+        if (rawVal === null || rawVal === undefined || rawVal === '') return null;
+        const target = normalizeSlotUomCode(targetUomCode);
+        if (typeof rawVal === 'number') {
+            return (isNaN(rawVal) || rawVal <= 0) ? null : rawVal;
+        }
+        const str = String(rawVal).replace(/,/g, '').trim();
+        if (!str) return null;
+        // Support HH:MM(:SS) duration notation (e.g. "13:20" => 800 minutes)
+        const hmMatch = str.match(/^(\d{1,4}):(\d{2})(?::(\d{2}))?$/);
+        if (hmMatch) {
+            const totalSec = (parseInt(hmMatch[1], 10) * 3600) + (parseInt(hmMatch[2], 10) * 60) + (hmMatch[3] ? parseInt(hmMatch[3], 10) : 0);
+            if (totalSec <= 0) return null;
+            if (target === 'S') return totalSec;
+            if (target === 'M') return totalSec / 60;
+            if (target === 'H') return totalSec / 3600;
+            if (target === 'D') return totalSec / 86400;
+        }
+        const numMatch = str.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)/);
+        if (!numMatch) return null;
+        const num = parseFloat(numMatch[1]);
+        if (isNaN(num) || num <= 0) return null;
+        const unitToken = (numMatch[2] || '').toUpperCase();
+        if (!unitToken) return num; // Already in target slab UOM
+        // Convert explicit source unit to target slab UOM
+        const toMinutes = (v, u) => {
+            if (u === 'M' || u === 'MIN' || u === 'MINS' || u === 'MINUTE' || u === 'MINUTES') return v;
+            if (u === 'H' || u === 'HR' || u === 'HRS' || u === 'HOUR' || u === 'HOURS') return v * 60;
+            if (u === 'D' || u === 'DAY' || u === 'DAYS') return v * 1440;
+            if (u === 'S' || u === 'SEC' || u === 'SECS' || u === 'SECOND' || u === 'SECONDS') return v / 60;
+            return null;
+        };
+        const mins = toMinutes(num, unitToken);
+        if (mins === null) return num;
+        if (target === 'M') return mins;
+        if (target === 'H') return mins / 60;
+        if (target === 'D') return mins / 1440;
+        if (target === 'S') return mins * 60;
+        return num;
+    }
+
     // Dynamic Usage-Period Slot Resolver (FROM_UNIT / TO_UNIT / UOMID: M=Min, H=Hr, D=Day, S=Sec)
-    function resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity) {
+    function resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity, rawQtyVal = null, rawDurationVal = null) {
         if (!match) return null;
         const slabs = (Array.isArray(match._slabs) && match._slabs.length > 0)
             ? match._slabs
-            : ((match.from_unit !== null && match.from_unit !== undefined) || (match.to_unit !== null && match.to_unit !== undefined) ? [match] : null);
+            : ((match.from_unit !== null && match.from_unit !== undefined && match.from_unit !== '') || (match.to_unit !== null && match.to_unit !== undefined && match.to_unit !== '') ? [match] : null);
         if (!slabs || slabs.length === 0) return null;
 
-        const rawUom = String(slabs[0].uomid || match.uomid || 'M').trim().toUpperCase();
+        const rawUomSrc = slabs[0].uomid || match.uomid || slabs[0].unit || match.unit || 'M';
+        const uomCode = normalizeSlotUomCode(rawUomSrc);
         let divisorMs = 60 * 1000; // default M (Minutes)
         let uomLabel = 'min';
-        if (rawUom === 'H' || rawUom === 'HR' || rawUom === 'HRS' || rawUom === 'HOUR' || rawUom === 'HOURS') {
+        if (uomCode === 'H') {
             divisorMs = 3600 * 1000;
             uomLabel = 'hr';
-        } else if (rawUom === 'D' || rawUom === 'DAY' || rawUom === 'DAYS') {
+        } else if (uomCode === 'D') {
             divisorMs = 24 * 3600 * 1000;
             uomLabel = 'day';
-        } else if (rawUom === 'S' || rawUom === 'SEC' || rawUom === 'SECS' || rawUom === 'SECOND' || rawUom === 'SECONDS') {
+        } else if (uomCode === 'S') {
             divisorMs = 1000;
             uomLabel = 'sec';
         }
@@ -4500,34 +4568,67 @@
         let usageVal = null;
         let usageSource = '';
         const start = (typeof parseExcelDate === 'function') ? parseExcelDate(startDateVal) : null;
-        const end = (typeof parseExcelDate === 'function') ? parseExcelDate(endDateVal) : null;
+        let end = (typeof parseExcelDate === 'function') ? parseExcelDate(endDateVal) : null;
+        // Handle time-only cells crossing midnight (e.g., 22:00 -> 02:00 on 1899-12-30)
+        if (start && end && end < start && start.getFullYear() <= 1900 && end.getFullYear() <= 1900) {
+            end = new Date(end.getTime() + 24 * 3600 * 1000);
+        }
         if (start && end && end > start) {
             const rawDur = (end - start) / divisorMs;
-            // Round up fractional units slightly above boundary (e.g. 30.2 min -> 31 min -> 31-60 slot) while preserving exact boundaries (30.0 -> 30)
+            // Round up fractional units slightly above boundary (e.g. 30.2 min -> 31 min -> 31-60 slot) while preserving exact boundaries (800.0 -> 800)
             usageVal = Math.abs(rawDur - Math.round(rawDur)) < 1e-6 ? Math.round(rawDur) : Math.ceil(rawDur);
             usageSource = 'Start/End Duration';
-        } else if (quantity !== null && quantity !== undefined && !isNaN(Number(quantity)) && Number(quantity) > 0) {
-            usageVal = Number(quantity);
+        }
+        if (usageVal === null && rawDurationVal !== null && rawDurationVal !== undefined && rawDurationVal !== '') {
+            const parsedDur = parseUsageDurationValue(rawDurationVal, uomCode);
+            if (parsedDur !== null && parsedDur > 0) {
+                usageVal = Math.abs(parsedDur - Math.round(parsedDur)) < 1e-6 ? Math.round(parsedDur) : Math.ceil(parsedDur);
+                usageSource = 'Duration Column';
+            }
+        }
+        if (usageVal === null && rawQtyVal !== null && rawQtyVal !== undefined && rawQtyVal !== '') {
+            const parsedQty = parseUsageDurationValue(rawQtyVal, uomCode);
+            if (parsedQty !== null && parsedQty > 0) {
+                usageVal = Math.abs(parsedQty - Math.round(parsedQty)) < 1e-6 ? Math.round(parsedQty) : Math.ceil(parsedQty);
+                usageSource = 'Billed Qty / Units';
+            }
+        }
+        if (usageVal === null && quantity !== null && quantity !== undefined && !isNaN(Number(quantity)) && Number(quantity) > 0) {
+            const nq = Number(quantity);
+            usageVal = Math.abs(nq - Math.round(nq)) < 1e-6 ? Math.round(nq) : Math.ceil(nq);
             usageSource = 'Billed Qty';
-        } else {
-            usageVal = Number(slabs[0].from_unit || 0);
+        }
+        if (usageVal === null) {
+            usageVal = parseSlotBoundNumber(slabs[0].from_unit, 0);
             usageSource = 'Default First Slot';
         }
 
-        let matchedSlab = slabs.find(s => {
-            const lo = (s.from_unit !== null && s.from_unit !== undefined && s.from_unit !== '') ? Number(s.from_unit) : 0;
-            const hi = (s.to_unit !== null && s.to_unit !== undefined && s.to_unit !== '') ? Number(s.to_unit) : Infinity;
+        // Always sort slabs ascending by numeric (from_unit, to_unit) so range lookup is deterministic
+        const sortedSlabs = slabs.slice().sort((a, b) => {
+            const aLo = parseSlotBoundNumber(a.from_unit, 0);
+            const bLo = parseSlotBoundNumber(b.from_unit, 0);
+            if (aLo !== bLo) return aLo - bLo;
+            return parseSlotBoundNumber(a.to_unit, Infinity) - parseSlotBoundNumber(b.to_unit, Infinity);
+        });
+
+        let matchedSlab = sortedSlabs.find(s => {
+            const lo = parseSlotBoundNumber(s.from_unit, 0);
+            const hi = parseSlotBoundNumber(s.to_unit, Infinity);
             return usageVal >= lo && usageVal <= hi;
         });
 
+        // If usageVal fell inside a small gap between adjacent slabs (e.g., 30.5 between 0-30 and 31-60), pick the next ceiling slab whose hi >= usageVal
+        if (!matchedSlab) {
+            matchedSlab = sortedSlabs.find(s => usageVal <= parseSlotBoundNumber(s.to_unit, Infinity));
+        }
+
         let exceededMax = false;
         if (!matchedSlab) {
-            const sorted = slabs.slice().sort((a, b) => Number(a.from_unit || 0) - Number(b.from_unit || 0));
-            const firstLo = Number(sorted[0].from_unit || 0);
+            const firstLo = parseSlotBoundNumber(sortedSlabs[0].from_unit, 0);
             if (usageVal < firstLo) {
-                matchedSlab = sorted[0];
+                matchedSlab = sortedSlabs[0];
             } else {
-                matchedSlab = sorted[sorted.length - 1];
+                matchedSlab = sortedSlabs[sortedSlabs.length - 1];
                 exceededMax = true;
             }
         }
@@ -4535,7 +4636,7 @@
         return {
             slab: matchedSlab,
             usageVal,
-            uomCode: rawUom,
+            uomCode,
             uomLabel,
             usageSource,
             exceededMax
@@ -5044,7 +5145,11 @@
                     const deptLower = (r.dept || '').toLowerCase();
                     const rateTypeLower = (r.rateType || '').toLowerCase();
                     
-                    if (deptLower === 'consumables' || nameUpper.includes('CONSUMABLE') || deptLower.includes('material') || nameUpper.includes('CONSU:') || nameUpper.includes('PULSE GENERATOR') || nameUpper.includes('PPI') || nameUpper.includes('PACEMAKER') || nameUpper.includes('IMPLANT') || nameUpper.includes('STENT') || nameUpper.includes('BALLOON') || nameUpper.includes('CATHETER') || nameUpper.includes('GUIDEWIRE')) {
+                    const stExcluded = (typeof isServiceTypeExcluded === 'function') ? isServiceTypeExcluded(r.serviceTypeName, r.dept) : null;
+                    if (stExcluded) {
+                        r.status = "Ignored (Excluded Service Type)";
+                        r.explanation = `Service Type "${stExcluded}" is excluded from checking.`;
+                    } else if (deptLower === 'consumables' || nameUpper.includes('CONSUMABLE') || deptLower.includes('material') || nameUpper.includes('CONSU:') || nameUpper.includes('PULSE GENERATOR') || nameUpper.includes('PPI') || nameUpper.includes('PACEMAKER') || nameUpper.includes('IMPLANT') || nameUpper.includes('STENT') || nameUpper.includes('BALLOON') || nameUpper.includes('CATHETER') || nameUpper.includes('GUIDEWIRE')) {
                         r.status = "Ignored (Consumables)";
                         r.explanation = "Consumables are excluded from checking.";
                     } else if (deptLower.includes('pharmacy') || nameUpper.includes('HSN:') || nameUpper.includes('PHARMACY') || deptLower.includes('drug')) {
@@ -5644,17 +5749,102 @@
     const ROOM_RENT_2021_ACTIVE = (typeof ROOM_RENT_2021 !== 'undefined') ? ROOM_RENT_2021 : {};
 
     function parseExcelDate(val) {
-        if (!val) return null;
-        if (val instanceof Date) return val;
+        if (val === null || val === undefined || val === '') return null;
+        if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
         if (typeof val === 'number') {
-            // Excel serial date to JS Date (25569 days between 1900 and 1970)
+            if (!isFinite(val)) return null;
+            // Excel serial date to JS Date (25569 days between 1899-12-30 and 1970-01-01)
             return new Date(Math.round((val - 25569) * 86400 * 1000));
         }
         if (typeof val === 'string') {
-            const parsed = Date.parse(val.replace(/-/g, '/')); // replace dash with slash for browser compat
+            const s = val.trim();
+            if (!s) return null;
+            // 1. Numeric Excel serial passed as string (e.g. "46344.52638")
+            if (/^\d{4,6}(?:\.\d+)?$/.test(s)) {
+                const serial = parseFloat(s);
+                if (serial > 1000 && serial < 100000) {
+                    return new Date(Math.round((serial - 25569) * 86400 * 1000));
+                }
+            }
+            // 2. ISO YYYY-MM-DD[T ]HH:MM[:SS][.sss]
+            let m = s.match(/^(\d{4})[-\/\.](\d{1,2})[-\/\.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(AM|PM)?)?$/i);
+            if (m) {
+                const yr = parseInt(m[1], 10), mo = parseInt(m[2], 10) - 1, dy = parseInt(m[3], 10);
+                let hr = m[4] ? parseInt(m[4], 10) : 0, mn = m[5] ? parseInt(m[5], 10) : 0, sc = m[6] ? parseInt(m[6], 10) : 0;
+                if (m[7]) {
+                    const ap = m[7].toUpperCase();
+                    if (ap === 'PM' && hr < 12) hr += 12;
+                    if (ap === 'AM' && hr === 12) hr = 0;
+                }
+                const dt = new Date(yr, mo, dy, hr, mn, sc);
+                return isNaN(dt.getTime()) ? null : dt;
+            }
+            // 3. Indian / MedMantra DD-MM-YYYY or DD/MM/YYYY or DD.MM.YYYY [HH:MM[:SS] [AM/PM]]
+            m = s.match(/^(\d{1,2})[-\/\.](\d{1,2})[-\/\.](\d{2,4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(AM|PM)?)?$/i);
+            if (m) {
+                let p1 = parseInt(m[1], 10), p2 = parseInt(m[2], 10), yr = parseInt(m[3], 10);
+                if (yr < 100) yr += 2000;
+                // Default DD-MM-YYYY (Apollo/Indian MedMantra standard); swap only if p2 > 12 (clearly MM-DD-YYYY)
+                let dy = p1, mo = p2;
+                if (p2 > 12 && p1 <= 12) { mo = p1; dy = p2; }
+                let hr = m[4] ? parseInt(m[4], 10) : 0, mn = m[5] ? parseInt(m[5], 10) : 0, sc = m[6] ? parseInt(m[6], 10) : 0;
+                if (m[7]) {
+                    const ap = m[7].toUpperCase();
+                    if (ap === 'PM' && hr < 12) hr += 12;
+                    if (ap === 'AM' && hr === 12) hr = 0;
+                }
+                const dt = new Date(yr, mo - 1, dy, hr, mn, sc);
+                return isNaN(dt.getTime()) ? null : dt;
+            }
+            // 4. DD-MMM-YYYY or DD MMM YYYY [HH:MM[:SS] [AM/PM]] (e.g. "18-Nov-2026 12:38 PM")
+            m = s.match(/^(\d{1,2})[-\s\/]([A-Za-z]{3,9})[-\s\/](\d{2,4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i);
+            if (m) {
+                const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+                const mo = months[m[2].slice(0, 3).toLowerCase()];
+                if (mo !== undefined) {
+                    const dy = parseInt(m[1], 10);
+                    let yr = parseInt(m[3], 10);
+                    if (yr < 100) yr += 2000;
+                    let hr = m[4] ? parseInt(m[4], 10) : 0, mn = m[5] ? parseInt(m[5], 10) : 0, sc = m[6] ? parseInt(m[6], 10) : 0;
+                    if (m[7]) {
+                        const ap = m[7].toUpperCase();
+                        if (ap === 'PM' && hr < 12) hr += 12;
+                        if (ap === 'AM' && hr === 12) hr = 0;
+                    }
+                    const dt = new Date(yr, mo, dy, hr, mn, sc);
+                    return isNaN(dt.getTime()) ? null : dt;
+                }
+            }
+            // 5. Time-only string (e.g. "10:00", "23:20:00", "02:30 PM")
+            m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+            if (m) {
+                let hr = parseInt(m[1], 10), mn = parseInt(m[2], 10), sc = m[3] ? parseInt(m[3], 10) : 0;
+                if (m[4]) {
+                    const ap = m[4].toUpperCase();
+                    if (ap === 'PM' && hr < 12) hr += 12;
+                    if (ap === 'AM' && hr === 12) hr = 0;
+                }
+                return new Date(1899, 11, 30, hr, mn, sc);
+            }
+            // 6. Browser fallback
+            const parsed = Date.parse(s.replace(/-/g, '/'));
             if (!isNaN(parsed)) return new Date(parsed);
         }
         return null;
+    }
+
+    function formatAuditDateDisplay(val) {
+        if (val === null || val === undefined || val === '') return '';
+        const dt = parseExcelDate(val);
+        if (!dt) return String(val).trim();
+        const pad = n => String(n).padStart(2, '0');
+        const dd = pad(dt.getDate()), mm = pad(dt.getMonth() + 1), yyyy = dt.getFullYear();
+        const hh = pad(dt.getHours()), mi = pad(dt.getMinutes());
+        if (yyyy <= 1900) return `${hh}:${mi}`;
+        if (dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0) {
+            return `${dd}-${mm}-${yyyy}`;
+        }
+        return `${dd}-${mm}-${yyyy} ${hh}:${mi}`;
     }
 
     const ROOM_RENT_SBI = {
@@ -5950,7 +6140,8 @@
             // Header search dictionary supporting all variations across Apollo, Excelcare, Hyderabad, and TPAs
             const headerDict = {
                 serviceid: ['serviceid', 'servicecode', 'code', 'codeid', 'itemcode', 'itemno', 'testid', 'testcode', 'procid', 'proccode', 'procedurecode', 'chargecode', 'tariffcode', 'activitycode', 'billingcode', 'hsncode', 'cptcode', 'servcode', 'service_id', 'item_code'],
-                servicename: ['servicename', 'servicedescription', 'description', 'service', 'particulars', 'particular', 'itemname', 'itemdescription', 'item', 'testname', 'testdescription', 'procedurename', 'proceduredescription', 'procedure', 'chargename', 'chargeitem', 'investigation', 'investigationname', 'details', 'servicetypename', 'activity', 'service_name', 'item_desc', 'procedure_name'],
+                servicename: ['servicename', 'servicedescription', 'description', 'service', 'particulars', 'particular', 'itemname', 'itemdescription', 'item', 'testname', 'testdescription', 'procedurename', 'proceduredescription', 'procedure', 'chargename', 'chargeitem', 'investigation', 'investigationname', 'details', 'activity', 'service_name', 'item_desc', 'procedure_name'],
+                servicetypename: ['servicetypename', 'service_type_name', 'servicetype', 'service_type', 'servicecategorytype', 'service_category_type', 'servicecategory', 'service_category', 'billinghead', 'chargehead', 'chargegroup', 'majorhead'],
                 rate: ['individualrate', 'billedrate', 'billedrates', 'rate', 'amount', 'charges', 'charge', 'price', 'unitrate', 'totalvalue', 'totalamount', 'netamount', 'grossamount', 'cost', 'total', 'billedamount', 'claimedamount', 'itemrate', 'unitprice', 'fee', 'rate_amt', 'grossrate'],
                 patient: ['patientname', 'patientname(ip)', 'patient', 'name', 'ptname', 'patient_name', 'beneficiaryname', 'membername', 'insuredname', 'customername'],
                 ipno: ['ipno', 'ipnumber', 'ip', 'admissionno', 'uhid', 'oppno', 'opno', 'regno', 'registrationno', 'caseno', 'mrno', 'ipdno', 'opdno', 'claimno', 'claimid', 'ip_no', 'uhid_no', 'ip_number'],
@@ -5959,12 +6150,14 @@
                 category: ['categoryname', 'category', 'roomcategory', 'roomtype', 'room', 'ward', 'bedcategory', 'bedtype', 'class', 'wardname'],
                 customer: ['customer', 'customertype', 'payer', 'sponsor', 'insurance', 'tpa', 'company', 'corporate', 'payername', 'tpaname'],
                 doctor: ['primarydoctor', 'doctor', 'physician', 'docname', 'doctorid', 'doctorname', 'consultant', 'surgeon', 'treatingdoctor'],
-                quantity: ['quantity', 'qty', 'billedqty', 'units', 'vol', 'count', 'days', 'hours', 'duration', 'noofdays', 'quantity_billed'],
+                quantity: ['quantity', 'qty', 'billedqty', 'units', 'vol', 'count', 'noofdays', 'quantity_billed'],
+                duration: ['duration', 'usageduration', 'usageunits', 'usage', 'minutes', 'mins', 'totalminutes', 'ottime', 'otduration', 'elapsedtime', 'hours', 'hrs', 'days'],
                 template: ['templatename', 'tarifftemplate', 'template'],
-                type: ['servicetype', 'rateclause', 'type', 'billingtype'],
+                type: ['rateclause', 'type', 'billingtype', 'packagetype'],
                 agreement: ['agreementname', 'agreement', 'contractname', 'contract'],
-                startdate: ['otstart', 'otstarttime', 'otstartdate', 'surgerystart', 'otdatefrom', 'datefrom', 'starttime', 'startdate', 'start', 'fromdate', 'from'],
-                enddate: ['otend', 'otendtime', 'otenddate', 'surgeryend', 'otdateto', 'dateto', 'endtime', 'enddate', 'end', 'todate', 'to'],
+                servicedate: ['servicedate', 'service_date', 'billdate', 'bill_date', 'transdate', 'transactiondate'],
+                startdate: ['otstart', 'otstarttime', 'otstartdate', 'surgerystart', 'otdatefrom', 'datefrom', 'starttime', 'startdate', 'start_date', 'start', 'fromdate', 'from'],
+                enddate: ['otend', 'otendtime', 'otenddate', 'surgeryend', 'otdateto', 'dateto', 'endtime', 'enddate', 'end_date', 'end', 'todate', 'to'],
                 ratePreDiscount: ['grosstariffbilled', 'grossbilled', 'grosstariff', 'grossrate', 'billedrateprediscount', 'rateprediscount', 'prediscount'],
                 manualTariff: ['expectedrate', 'expectedtariff', 'expected', 'tariffrate', 'tariff', 'socrate'],
                 manualDiscount: ['discount%', 'discountpercent', 'discountapplied', 'discount'],
@@ -6241,6 +6434,7 @@
                     category: getMappedColIndex('category'), 
                     serviceid: getMappedColIndex('serviceid'),
                     servicename: getMappedColIndex('servicename'),
+                    servicetypename: getMappedColIndex('servicetypename'),
                     dept: getMappedColIndex('dept'),
                     rate: getMappedColIndex('rate'),
                     customer: getMappedColIndex('customer'),
@@ -6251,9 +6445,11 @@
                     manualTariff: getMappedColIndex('manualTariff'),
                     manualDiscount: getMappedColIndex('manualDiscount'),
                     manualRemarks: getMappedColIndex('manualRemarks'),
+                    servicedate: getMappedColIndex('servicedate'),
                     startdate: getMappedColIndex('startdate'),
                     enddate: getMappedColIndex('enddate'),
-                    quantity: getMappedColIndex('quantity')
+                    quantity: getMappedColIndex('quantity'),
+                    duration: getMappedColIndex('duration')
                 };
 
                 // Safe fallback discovery if columns were not mapped by keywords
@@ -6944,6 +7140,9 @@
             mouCard.style.display = 'none';
         }
 
+        // Refresh Service Type Name dropdown & override list with any types present in the uploaded bill(s)
+        if (typeof refreshOverrideServiceTypes === 'function') refreshOverrideServiceTypes();
+
         // Process all raw billing rows
         if (auditedRows.length === 0) {
             rawBillData.forEach(item => {
@@ -6971,6 +7170,7 @@
             const unpaddedServiceId = serviceId ? serviceId.replace(/^0+/, '') : '';
 
             const serviceName = String(rowToUse[colIdxToUse.servicename] || '').trim();
+            const serviceTypeName = (colIdxToUse.servicetypename !== undefined && colIdxToUse.servicetypename !== -1 && rowToUse[colIdxToUse.servicetypename] !== undefined) ? String(rowToUse[colIdxToUse.servicetypename] || '').trim() : '';
             const patientName = String(rowToUse[colIdxToUse.patient] || '').trim();
             const ipNo = String(rowToUse[colIdxToUse.ipno] || '').trim();
             const billNo = String(rowToUse[colIdxToUse.billno] || '').trim();
@@ -6982,12 +7182,16 @@
             const agreementName = colIdxToUse.agreement !== undefined && colIdxToUse.agreement !== -1 && rowToUse[colIdxToUse.agreement] !== undefined ? String(rowToUse[colIdxToUse.agreement] || '').trim() : '';
             const billedRate = Number(rowToUse[colIdxToUse.rate]) || 0;
             const billedRatePreDiscount = colIdxToUse.ratePreDiscount !== undefined && rowToUse[colIdxToUse.ratePreDiscount] !== undefined ? (Number(rowToUse[colIdxToUse.ratePreDiscount]) || billedRate) : billedRate;
-            const quantity = colIdxToUse.quantity !== undefined && colIdxToUse.quantity !== -1 && rowToUse[colIdxToUse.quantity] !== undefined ? (Number(rowToUse[colIdxToUse.quantity]) || 1) : 1;
+            const rawQtyVal = (colIdxToUse.quantity !== undefined && colIdxToUse.quantity !== -1 && rowToUse[colIdxToUse.quantity] !== undefined) ? rowToUse[colIdxToUse.quantity] : null;
+            const rawDurationVal = (colIdxToUse.duration !== undefined && colIdxToUse.duration !== -1 && rowToUse[colIdxToUse.duration] !== undefined) ? rowToUse[colIdxToUse.duration] : null;
+            const parsedQtyNum = (rawQtyVal !== null && rawQtyVal !== '') ? (Number(rawQtyVal) || parseSlotBoundNumber(rawQtyVal, 1)) : 1;
+            const quantity = (parsedQtyNum && parsedQtyNum > 0) ? parsedQtyNum : 1;
 
             // Extract manual feed values from sheet columns (if present)
             let manualExcelTariff = null;
             let manualExcelDiscount = null;
             let manualExcelRemarks = null;
+            let serviceDateVal = null;
             let startDateVal = null;
             let endDateVal = null;
 
@@ -6999,6 +7203,9 @@
             }
             if (colIdxToUse.manualRemarks !== undefined && colIdxToUse.manualRemarks !== -1 && rowToUse[colIdxToUse.manualRemarks] !== undefined) {
                 manualExcelRemarks = String(rowToUse[colIdxToUse.manualRemarks] || '').trim();
+            }
+            if (colIdxToUse.servicedate !== undefined && colIdxToUse.servicedate !== -1 && rowToUse[colIdxToUse.servicedate] !== undefined) {
+                serviceDateVal = rowToUse[colIdxToUse.servicedate];
             }
             if (colIdxToUse.startdate !== undefined && colIdxToUse.startdate !== -1 && rowToUse[colIdxToUse.startdate] !== undefined) {
                 startDateVal = rowToUse[colIdxToUse.startdate];
@@ -7023,12 +7230,20 @@
             let appliedDiscountPercent = 0;
             let explanation = "";
             let isIgnored = false;
+            let resolvedSlotLabel = "";
+            let resolvedUsageDisplay = "";
+            let matchedSocCategory = "";
 
             const nameUpper = serviceName.toUpperCase();
             const deptLower = dept.toLowerCase();
 
             // 1. Audit Exclusions Check
-            if (excludeConsumables && (
+            const excludedByServiceType = (typeof isServiceTypeExcluded === 'function') ? isServiceTypeExcluded(serviceTypeName, dept, null) : null;
+            if (excludedByServiceType) {
+                status = "Ignored (Excluded Service Type)";
+                explanation = `Service Type "${excludedByServiceType}" is excluded from checking.`;
+                isIgnored = true;
+            } else if (excludeConsumables && (
                 deptLower === 'consumables' || 
                 nameUpper.includes('CONSUMABLE') || 
                 deptLower.includes('material') || 
@@ -7279,12 +7494,15 @@
                                 colIdx: colIdxToUse,
                                 serviceId: serviceIdRaw,
                                 serviceName: serviceName,
+                                serviceTypeName: serviceTypeName,
                                 dept: dept,
                                 roomCategory: roomCategory,
                                 rateType: rateType,
                                 customer: customer,
                                 billedRate: billedRate,
                                 quantity: quantity,
+                                rawQtyVal: rawQtyVal,
+                                rawDurationVal: rawDurationVal,
                                 startDateVal: startDateVal,
                                 endDateVal: endDateVal
                             }, ag, resolvedSOC.activeSOCMap, resolvedSOC.activeSOC);
@@ -7357,27 +7575,29 @@
                         const isDayCareItem = isDayCare || nameUpper.includes("DAY CARE") || nameUpper.includes("DAYCARE");
                         const isTriageItem = nameUpper.includes("TRIAGE") || deptLower.includes("triage") || rateType.toLowerCase().includes("triage");
 
-                        // Check if active uploaded/folder SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST!
-                        const activeSlotMapCheck = (isUploadedOrDeployedSOC || isIsolatedUnit)
-                            ? ((activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
-                            : null;
+                        // Check if active SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST!
+                        const activeSlotMapCheck = (activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc);
                         const activeSlotMatch = activeSlotMapCheck ? lookupTariffInMap(activeSlotMapCheck, serviceIdRaw, serviceId, unpaddedServiceId) : null;
+                        if (activeSlotMatch && activeSlotMatch.category && !matchedSocCategory) matchedSocCategory = activeSlotMatch.category;
                         const hasExplicitActiveSlot = Boolean(activeSlotMatch && (
                             (Array.isArray(activeSlotMatch._slabs) && activeSlotMatch._slabs.length > 0) ||
-                            (activeSlotMatch.from_unit !== null && activeSlotMatch.from_unit !== undefined)
+                            (activeSlotMatch.from_unit !== null && activeSlotMatch.from_unit !== undefined && activeSlotMatch.from_unit !== '') ||
+                            (activeSlotMatch.to_unit !== null && activeSlotMatch.to_unit !== undefined && activeSlotMatch.to_unit !== '')
                         ));
 
                         if (hasExplicitActiveSlot) {
-                            const slotRes = resolveSlotSlabForUsage(activeSlotMatch, startDateVal, endDateVal, quantity);
+                            const slotRes = resolveSlotSlabForUsage(activeSlotMatch, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                             if (slotRes && slotRes.slab) {
                                 const dynRes = resolveDynamicSOCRate(slotRes.slab, isOpAudit, roomCategory, cleanedRoom);
                                 expectedTariff = dynRes.rate;
                                 const loTxt = slotRes.slab.from_unit ?? 0;
                                 const hiTxt = slotRes.slab.to_unit ?? '∞';
+                                resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
+                                resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
                                 if (expectedTariff !== null) {
-                                    explanation += ` [SLOT ${loTxt}–${hiTxt} ${slotRes.uomCode}] Usage: ${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource}) → Resolved rate ₹${expectedTariff} (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                    explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved rate ₹${expectedTariff} (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
                                     if (slotRes.exceededMax) {
-                                        explanation += ` [Note: Usage exceeded highest defined slot ${loTxt}–${hiTxt} ${slotRes.uomCode}]`;
+                                        explanation += ` [Note: Usage exceeded highest defined slot ${resolvedSlotLabel}]`;
                                     }
                                 }
                             }
@@ -7678,7 +7898,8 @@
                                     }
                                 } else if (isUploadedOrDeployedSOC || isIsolatedUnit || match.is_soc_imported || (match.rates && typeof match.rates === 'object' && Object.keys(match.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
                                     // Dynamic usage-period slot + multi-bed & ICU resolution
-                                    const slotRes = resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity);
+                                    if (match.category && !matchedSocCategory) matchedSocCategory = match.category;
+                                    const slotRes = resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                                     const targetRec = (slotRes && slotRes.slab) ? slotRes.slab : match;
                                     const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom);
                                     expectedTariff = dynRes.rate;
@@ -7686,9 +7907,11 @@
                                         if (slotRes && slotRes.slab) {
                                             const loTxt = slotRes.slab.from_unit ?? 0;
                                             const hiTxt = slotRes.slab.to_unit ?? '∞';
-                                            explanation += ` [SLOT ${loTxt}–${hiTxt} ${slotRes.uomCode}] Usage: ${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource}) → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
+                                            resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
+                                            explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
                                             if (slotRes.exceededMax) {
-                                                explanation += ` [Note: Usage exceeded max slot ${loTxt}–${hiTxt} ${slotRes.uomCode}]`;
+                                                explanation += ` [Note: Usage exceeded max slot ${resolvedSlotLabel}]`;
                                             }
                                         } else {
                                             explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
@@ -7753,18 +7976,31 @@
                                 }
 
                                 if (descMatches.length > 0) {
-                                    const matchedItem = descMatches[0];
+                                    // If multiple description matches are usage-period slabs (FROM_UNIT / TO_UNIT), group them as _slabs!
+                                    const descHasSlabs = descMatches.some(x => (x.from_unit !== null && x.from_unit !== undefined && x.from_unit !== '') || (x.to_unit !== null && x.to_unit !== undefined && x.to_unit !== ''));
+                                    const matchedItem = descHasSlabs ? { ...descMatches[0], _slabs: descMatches } : descMatches[0];
+                                    if (matchedItem.category && !matchedSocCategory) matchedSocCategory = matchedItem.category;
                                     if (resolvedSOCMap === mapExcelcareCash || resolvedSOCMap === mapExcelcareGipsa2026 || (typeof TARIFF_EXCELCARE_CASH_2026_27 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2026_27) || (typeof TARIFF_EXCELCARE_CASH_2025 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_CASH_2025) || (typeof TARIFF_EXCELCARE_GIPSA_2026 !== 'undefined' && activeSOC === TARIFF_EXCELCARE_GIPSA_2026)) {
                                         expectedTariff = resolveExcelcareCashRate(matchedItem, isOpAudit, roomCategory, cleanedRoom);
                                         if (expectedTariff !== null) {
                                             const socLabel = (resolvedSOCMap === mapExcelcareGipsa2026 || activeSOC === TARIFF_EXCELCARE_GIPSA_2026) ? "Excelcare GIPSA" : "Excelcare Cash";
                                             explanation += isOpAudit ? ` Resolved ${socLabel} OPD rate.` : ` Resolved ${socLabel} (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
                                         }
-                                    } else if (isUploadedOrDeployedSOC || isIsolatedUnit || matchedItem.is_soc_imported || (matchedItem.rates && typeof matchedItem.rates === 'object' && Object.keys(matchedItem.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
-                                        const dynRes = resolveDynamicSOCRate(matchedItem, isOpAudit, roomCategory, cleanedRoom);
+                                    } else if (isUploadedOrDeployedSOC || isIsolatedUnit || matchedItem.is_soc_imported || descHasSlabs || (matchedItem.rates && typeof matchedItem.rates === 'object' && Object.keys(matchedItem.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
+                                        const slotRes = resolveSlotSlabForUsage(matchedItem, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
+                                        const targetRec = (slotRes && slotRes.slab) ? slotRes.slab : matchedItem;
+                                        const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom);
                                         expectedTariff = dynRes.rate;
                                         if (expectedTariff !== null) {
-                                            explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            if (slotRes && slotRes.slab) {
+                                                const loTxt = slotRes.slab.from_unit ?? 0;
+                                                const hiTxt = slotRes.slab.to_unit ?? '∞';
+                                                resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
+                                                resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
+                                                explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            } else {
+                                                explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            }
                                         }
                                     } else if (matchedItem.rates) {
                                         const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
@@ -7867,7 +8103,8 @@
                                     return nameVal === cleanBillName || (aliasNameVal && aliasNameVal === cleanBillName);
                                 });
                                 if (descMatches.length > 0) {
-                                    fbMatch = descMatches[0];
+                                    const fbDescSlabs = descMatches.some(x => (x.from_unit !== null && x.from_unit !== undefined && x.from_unit !== '') || (x.to_unit !== null && x.to_unit !== undefined && x.to_unit !== ''));
+                                    fbMatch = fbDescSlabs ? { ...descMatches[0], _slabs: descMatches } : descMatches[0];
                                     fbMatchedByDesc = true;
                                 }
                             }
@@ -7881,6 +8118,7 @@
                             }
 
                             if (!fbMatch) continue;
+                            if (fbMatch.category && !matchedSocCategory) matchedSocCategory = fbMatch.category;
 
                             let resolvedFbRate = null;
                             let bedNote = '';
@@ -7888,10 +8126,20 @@
                             if (fbMatch._directPedRate) {
                                 resolvedFbRate = fbMatch.rate;
                             } else if (fbCand.resolver === 'dynamic') {
-                                const dynRes = resolveDynamicSOCRate(fbMatch, isOpAudit, roomCategory, cleanedRoom, fallbackUnitKey);
+                                const fbSlotRes = resolveSlotSlabForUsage(fbMatch, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
+                                const fbTarget = (fbSlotRes && fbSlotRes.slab) ? fbSlotRes.slab : fbMatch;
+                                const dynRes = resolveDynamicSOCRate(fbTarget, isOpAudit, roomCategory, cleanedRoom, fallbackUnitKey);
                                 if (dynRes && dynRes.rate !== null && dynRes.rate !== undefined && !isNaN(dynRes.rate)) {
                                     resolvedFbRate = dynRes.rate;
-                                    bedNote = dynRes.label ? ` (${dynRes.label})` : '';
+                                    if (fbSlotRes && fbSlotRes.slab) {
+                                        const loTxt = fbSlotRes.slab.from_unit ?? 0;
+                                        const hiTxt = fbSlotRes.slab.to_unit ?? '∞';
+                                        resolvedSlotLabel = `${loTxt}–${hiTxt} ${fbSlotRes.uomCode}`;
+                                        resolvedUsageDisplay = `${fbSlotRes.usageVal} ${fbSlotRes.uomLabel} (${fbSlotRes.usageSource})`;
+                                        bedNote = ` [SLOT ${resolvedSlotLabel}, Usage: ${fbSlotRes.usageVal} ${fbSlotRes.uomLabel}]` + (dynRes.matchedBed ? ` (${dynRes.matchedBed})` : '');
+                                    } else {
+                                        bedNote = dynRes.matchedBed ? ` (${dynRes.matchedBed})` : (dynRes.label ? ` (${dynRes.label})` : '');
+                                    }
                                 }
                             } else if (fbCand.resolver === 'kolkata') {
                                 let normRoom = roomCategory ? roomCategory.toUpperCase().trim() : "";
@@ -7986,6 +8234,16 @@
                 } // close else of if (learnedOverride)
             } // close if (!isIgnored)
 
+            // Post-match Service Type exclusion check (for bills without servicetypename column, using matched SOC category)
+            if (!isIgnored && !serviceTypeName && matchedSocCategory) {
+                const exclSocCat = (typeof isServiceTypeExcluded === 'function') ? isServiceTypeExcluded('', dept, matchedSocCategory) : null;
+                if (exclSocCat) {
+                    status = "Ignored (Excluded Service Type)";
+                    explanation = `Service Type "${exclSocCat}" is excluded from checking.`;
+                    isIgnored = true;
+                }
+            }
+
             // Exclude Zero-Rated check
             if (!isIgnored && excludeZero && billedRate === 0) {
                 status = "Ignored (Zero Rated)";
@@ -8011,12 +8269,22 @@
                             customApplied = true;
                         }
                     }
+
+                    // 2. Service Type Name custom override
+                    if (!customApplied && typeof getCustomServiceTypeDiscount === 'function') {
+                        const stDisc = getCustomServiceTypeDiscount(serviceTypeName, matchedSocCategory);
+                        if (stDisc !== null) {
+                            appliedDiscountPercent = stDisc.discount;
+                            explanation += " (Custom Service Type Discount: " + appliedDiscountPercent + "% for " + stDisc.matchedType + ")";
+                            customApplied = true;
+                        }
+                    }
                     
                     const isActualRoomRent = isActualRoomRentItem(nameUpper, serviceIdRaw || serviceId, deptLower);
                     const serviceCat = getDiscountCategory(deptLower, nameUpper, serviceIdRaw || serviceId);
                     const manualCatDisc = getManualDiscountForCategory(serviceCat);
 
-                    // 2. Room Rent Category MOU discount priority:
+                    // 3. Room Rent Category MOU discount priority:
                     // If this item is TRUE Room Rent and user configured Room Rent MOU discount > 0,
                     // apply that Room Rent discount unless an item-level override was explicitly set above.
                     if (!customApplied && isActualRoomRent && manualCatDisc > 0) {
@@ -8082,6 +8350,22 @@
             let rawDiscountAppliedStr = String(appliedDiscountPercent);
             let rawExpectedTariffStr = expectedTariff !== null ? String(expectedTariff) : '';
 
+            // Compute clean display Start Date, End Date & Usage Duration for audit UI and Discrepancies report
+            const formattedStartDate = formatAuditDateDisplay(startDateVal);
+            const formattedEndDate = formatAuditDateDisplay(endDateVal);
+            const formattedServiceDate = formatAuditDateDisplay(serviceDateVal);
+            if (!resolvedUsageDisplay) {
+                const sDt = parseExcelDate(startDateVal);
+                const eDt = parseExcelDate(endDateVal);
+                if (sDt && eDt && eDt > sDt) {
+                    const diffMin = Math.round((eDt - sDt) / 60000);
+                    resolvedUsageDisplay = `${diffMin} min`;
+                } else if (rawDurationVal !== null && rawDurationVal !== undefined && String(rawDurationVal).trim() !== '') {
+                    resolvedUsageDisplay = String(rawDurationVal).trim();
+                }
+            }
+            const resolvedServiceType = serviceTypeName || (matchedSocCategory && matchedSocCategory !== 'HOSPITAL_SERVICES' ? matchedSocCategory : '');
+
             let rowObj = {
                 uid: 'r_' + auditedRows.length,
                 patientName,
@@ -8089,11 +8373,19 @@
                 billNo,
                 serviceId: serviceIdRaw,
                 serviceName,
+                serviceTypeName: resolvedServiceType,
                 dept,
                 roomCategory,
                 rateType,
                 customer,
+                agreementName,
                 doctor,
+                serviceDate: formattedServiceDate,
+                startDate: formattedStartDate,
+                endDate: formattedEndDate,
+                quantity,
+                usageDuration: resolvedUsageDisplay,
+                slotApplied: resolvedSlotLabel,
                 billedRatePreDiscount,
                 billedRate,
                 expectedTariff,
@@ -9367,10 +9659,21 @@
             'Patient Name', 
             'IP Number', 
             'Bill Number', 
+            'Customer / Payer',
+            'Agreement Name',
+            'Primary Doctor',
             'Service ID', 
             'Service Name', 
+            'Service Category / Type',
             'Department', 
             'Billed Room Category', 
+            'Package / Billing Type',
+            'Start Date',
+            'End Date',
+            'Service Date',
+            'Duration / Usage',
+            'Slot Slab Applied',
+            'Quantity',
             'Billed Rate Pre Discount (INR)',
             'Billed Rate Net (INR)', 
             'Base Expected Tariff (INR)', 
@@ -9390,10 +9693,21 @@
                 row.patientName,
                 row.ipNo,
                 row.billNo,
+                row.customer || '',
+                row.agreementName || '',
+                row.doctor || '',
                 row.serviceId,
                 row.serviceName,
+                row.serviceTypeName || '',
                 row.dept,
                 row.roomCategory || '',
+                row.rateType || '',
+                row.startDate || '',
+                row.endDate || '',
+                row.serviceDate || '',
+                row.usageDuration || '',
+                row.slotApplied || '',
+                row.quantity !== undefined ? row.quantity : 1,
                 row.billedRatePreDiscount !== undefined ? row.billedRatePreDiscount : row.billedRate,
                 row.billedRate,
                 row.expectedTariff !== null ? row.expectedTariff : 'N/A',
@@ -9423,10 +9737,21 @@
             'Patient Name', 
             'IP Number', 
             'Bill Number', 
+            'Customer / Payer',
+            'Agreement Name',
+            'Primary Doctor',
             'Service ID', 
             'Service Name', 
+            'Service Category / Type',
             'Department', 
             'Billed Room Category', 
+            'Package / Billing Type',
+            'Start Date',
+            'End Date',
+            'Service Date',
+            'Duration / Usage',
+            'Slot Slab Applied',
+            'Quantity',
             'Billed Rate Pre Discount (INR)',
             'Billed Rate Net (INR)', 
             'Base Expected Tariff (INR)', 
@@ -9446,10 +9771,21 @@
                 row.patientName,
                 row.ipNo,
                 row.billNo,
+                row.customer || '',
+                row.agreementName || '',
+                row.doctor || '',
                 row.serviceId,
                 row.serviceName,
+                row.serviceTypeName || '',
                 row.dept,
                 row.roomCategory || '',
+                row.rateType || '',
+                row.startDate || '',
+                row.endDate || '',
+                row.serviceDate || '',
+                row.usageDuration || '',
+                row.slotApplied || '',
+                row.quantity !== undefined ? row.quantity : 1,
                 row.billedRatePreDiscount !== undefined ? row.billedRatePreDiscount : row.billedRate,
                 row.billedRate,
                 row.expectedTariff !== null ? row.expectedTariff : 'N/A',
@@ -9959,6 +10295,9 @@
                 return '0%';
             }, keys: ['variance%', 'variancepercent'] },
             { key: 'auditstatus', header: 'Audit Status', valFunc: r => r.status || '', keys: ['auditstatus', 'status'] },
+            { key: 'slotapplied', header: 'Slot Slab Applied', valFunc: r => r.slotApplied || '', keys: ['slotapplied', 'slotslab'] },
+            { key: 'usageduration', header: 'Duration / Usage', valFunc: r => r.usageDuration || '', keys: ['usageduration'] },
+            { key: 'auditreason', header: 'Audit Reason', valFunc: r => r.explanation || '', keys: ['auditreason', 'reason'] },
             { key: 'exceptioncategory', header: 'Exception Category', valFunc: r => r.isIgnored ? r.status : '', keys: ['exceptioncategory', 'exception'] },
             { key: 'validationstatus', header: 'Validation Status', valFunc: r => workflowStatus, keys: ['validationstatus', 'validation'] },
             { key: 'approvalstatus', header: 'Approval Status', valFunc: r => window.currentApprovalDetails ? 'Approved' : 'Pending', keys: ['approvalstatus', 'approval'] },
@@ -12265,11 +12604,20 @@
                         res.explanation += ` Resolved ${socLabel} (${cleanRoom || item.roomCategory || 'Standard'}) rate.`;
                     }
                 } else {
-                    if (match.rates) {
+                    const agSlotRes = resolveSlotSlabForUsage(match, item.startDateVal, item.endDateVal, item.quantity, item.rawQtyVal, item.rawDurationVal);
+                    const agTarget = (agSlotRes && agSlotRes.slab) ? agSlotRes.slab : match;
+                    if (agSlotRes && agSlotRes.slab) {
+                        const dynAg = resolveDynamicSOCRate(agTarget, false, item.roomCategory, cleanRoom);
+                        resolvedRate = dynAg.rate;
+                        const loTxt = agSlotRes.slab.from_unit ?? 0;
+                        const hiTxt = agSlotRes.slab.to_unit ?? '∞';
+                        res.explanation += ` [SLOT ${loTxt}–${hiTxt} ${agSlotRes.uomCode}] Usage: ${agSlotRes.usageVal} ${agSlotRes.uomLabel} (${agSlotRes.usageSource}) → Resolved rate ₹${resolvedRate}.`;
+                    } else if (match.rates) {
                         const mappedCat = mapIOCLRoomCategory(item.roomCategory, cleanRoom);
                         resolvedRate = match.rates[mappedCat];
                         if (resolvedRate === undefined || resolvedRate === null) {
-                            resolvedRate = match.rate;
+                            const dynAg = resolveDynamicSOCRate(match, false, item.roomCategory, cleanRoom);
+                            resolvedRate = (dynAg && dynAg.rate !== null) ? dynAg.rate : match.rate;
                         } else {
                             res.explanation += ` Resolved IOCL room-specific rate (${mappedCat}).`;
                         }
@@ -12291,6 +12639,14 @@
                 if (customItem !== undefined && customItem.discount !== undefined) {
                     res.discountApplied = Number(customItem.discount) || 0;
                     res.explanation += ` (Custom Item Discount: ${res.discountApplied}%)`;
+                    customDiscApplied = true;
+                }
+            }
+            if (!customDiscApplied && typeof getCustomServiceTypeDiscount === 'function') {
+                const stDisc = getCustomServiceTypeDiscount(item.serviceTypeName, null);
+                if (stDisc !== null) {
+                    res.discountApplied = stDisc.discount;
+                    res.explanation += ` (Custom Service Type Discount: ${res.discountApplied}% for ${stDisc.matchedType})`;
                     customDiscApplied = true;
                 }
             }
@@ -13434,73 +13790,187 @@
 
         allDepartmentsList = Array.from(deptsMap.values()).sort((a, b) => a.localeCompare(b));
         if (typeof renderDeptDiscounts === 'function') renderDeptDiscounts();
+        if (typeof refreshOverrideServiceTypes === 'function') refreshOverrideServiceTypes();
     }
     window.refreshOverrideDepartments = refreshOverrideDepartments;
+
+    const DEFAULT_APOLLO_SERVICE_TYPES = [
+        'Investigations', 'Procedures', 'Consultations', 'Bed Charges', 'Room Rent',
+        'Operation Theatre', 'OT Charges', 'Medical Equipment', 'Nursing Charges',
+        'Diagnostics', 'Radiology', 'Pathology', 'Laboratory', 'Cardiology',
+        'Blood Bank', 'Dialysis', 'Physiotherapy', 'Pharmacy', 'Consumables',
+        'Implants', 'Packages', 'Emergency', 'Ambulance', 'Dietary', 'Miscellaneous'
+    ];
+
+    function refreshOverrideServiceTypes() {
+        const typesMap = new Map();
+        const addType = (t) => {
+            if (!t) return;
+            const clean = String(t).trim();
+            if (!clean || clean === '0' || clean.toLowerCase() === 'n/a' || clean.toUpperCase() === 'HOSPITAL_SERVICES') return;
+            const key = clean.toLowerCase();
+            if (!typesMap.has(key)) typesMap.set(key, clean);
+        };
+
+        // 1. From active unit SOC datasets
+        const datasets = getActiveUnitTariffDatasetsForOverrides();
+        datasets.forEach(arr => {
+            arr.forEach(item => {
+                if (!item) return;
+                addType(item.service_type || item.servicetypename || item.category);
+            });
+        });
+
+        // 2. From currently loaded billing files (rawBillData) & audited rows
+        if (Array.isArray(rawBillData) && rawBillData.length > 0) {
+            for (let i = 0; i < rawBillData.length; i++) {
+                const it = rawBillData[i];
+                if (it && it.row && it.colIdx && it.colIdx.servicetypename !== undefined && it.colIdx.servicetypename >= 0) {
+                    addType(it.row[it.colIdx.servicetypename]);
+                }
+            }
+        }
+        if (Array.isArray(auditedRows) && auditedRows.length > 0) {
+            auditedRows.forEach(r => { if (r && r.serviceTypeName) addType(r.serviceTypeName); });
+        }
+
+        // 3. Saved custom service type discounts & exclusions
+        if (window.customServiceTypeDiscounts && typeof window.customServiceTypeDiscounts === 'object') {
+            Object.keys(window.customServiceTypeDiscounts).forEach(addType);
+        }
+        if (Array.isArray(window.excludedServiceTypes)) {
+            window.excludedServiceTypes.forEach(addType);
+        }
+
+        // 4. Standard Apollo MedMantra Service Type Names
+        DEFAULT_APOLLO_SERVICE_TYPES.forEach(addType);
+
+        allServiceTypesList = Array.from(typesMap.values()).sort((a, b) => a.localeCompare(b));
+
+        // Update datalist for Exclude Specific Service Types picker
+        const dl = document.getElementById('datalist-service-types');
+        if (dl) {
+            dl.innerHTML = allServiceTypesList.map(st => `<option value="${st.replace(/"/g, '&quot;')}"></option>`).join('');
+        }
+        if (typeof renderServiceTypeDiscounts === 'function') renderServiceTypeDiscounts();
+        if (typeof renderExcludedServiceTypes === 'function') renderExcludedServiceTypes();
+    }
+    window.refreshOverrideServiceTypes = refreshOverrideServiceTypes;
+
+    function isServiceTypeExcluded(serviceTypeName, deptName, socCategory) {
+        if (!Array.isArray(window.excludedServiceTypes) || window.excludedServiceTypes.length === 0) return null;
+        const candidates = [serviceTypeName, socCategory, deptName]
+            .map(v => String(v || '').trim())
+            .filter(Boolean);
+        if (candidates.length === 0) return null;
+        for (const ex of window.excludedServiceTypes) {
+            const exLow = String(ex || '').trim().toLowerCase();
+            if (!exLow) continue;
+            // Exact match against Service Type Name (primary) or SOC Category
+            if (serviceTypeName && String(serviceTypeName).trim().toLowerCase() === exLow) return ex;
+            if (!serviceTypeName && socCategory && String(socCategory).trim().toLowerCase() === exLow) return ex;
+        }
+        return null;
+    }
+
+    function getCustomServiceTypeDiscount(serviceTypeName, socCategory) {
+        if (!window.customServiceTypeDiscounts || typeof window.customServiceTypeDiscounts !== 'object') return null;
+        const candidates = [serviceTypeName, socCategory].map(v => String(v || '').trim()).filter(Boolean);
+        for (const cand of candidates) {
+            if (window.customServiceTypeDiscounts[cand] !== undefined && window.customServiceTypeDiscounts[cand] !== '') {
+                const n = Number(window.customServiceTypeDiscounts[cand]);
+                if (!isNaN(n)) return { discount: n, matchedType: cand };
+            }
+            const low = cand.toLowerCase();
+            for (const k in window.customServiceTypeDiscounts) {
+                if (k.trim().toLowerCase() === low && window.customServiceTypeDiscounts[k] !== '') {
+                    const n = Number(window.customServiceTypeDiscounts[k]);
+                    if (!isNaN(n)) return { discount: n, matchedType: k };
+                }
+            }
+        }
+        return null;
+    }
 
     window.loadUnitCustomDiscounts = function() {
         const activeUnit = getActiveOverrideUnit();
         try {
             window.customDeptDiscounts = safeJsonParse(localStorage.getItem(`customDeptDiscounts_${activeUnit}`), {});
             window.customItemDiscounts = safeJsonParse(localStorage.getItem(`customItemDiscounts_${activeUnit}`), {});
+            window.customServiceTypeDiscounts = safeJsonParse(localStorage.getItem(`customServiceTypeDiscounts_${activeUnit}`), {});
+            const rawExcl = safeJsonParse(localStorage.getItem(`excludedServiceTypes_${activeUnit}`), []);
+            window.excludedServiceTypes = Array.isArray(rawExcl) ? rawExcl : [];
         } catch (e) {
             console.error("Error loading unit custom discounts:", e);
             window.customDeptDiscounts = {};
             window.customItemDiscounts = {};
+            window.customServiceTypeDiscounts = {};
+            window.excludedServiceTypes = [];
         }
         refreshOverrideDepartments();
         if (typeof renderItemDiscounts === 'function') renderItemDiscounts();
+        if (typeof renderServiceTypeDiscounts === 'function') renderServiceTypeDiscounts();
+        if (typeof renderExcludedServiceTypes === 'function') renderExcludedServiceTypes();
     };
 
     window.customDeptDiscounts = {};
     window.customItemDiscounts = {};
+    window.customServiceTypeDiscounts = {};
+    window.excludedServiceTypes = [];
     let allDepartmentsList = [];
+    let allServiceTypesList = [];
 
     function initCustomOverrides() {
         refreshOverrideDepartments();
 
         const btnToggleDepts = document.getElementById('btn-toggle-depts');
+        const btnToggleServiceTypes = document.getElementById('btn-toggle-servicetypes');
         const btnToggleItems = document.getElementById('btn-toggle-items');
         const tabDeptsContent = document.getElementById('tab-depts-content');
+        const tabServiceTypesContent = document.getElementById('tab-servicetypes-content');
         const tabItemsContent = document.getElementById('tab-items-content');
 
-        if (btnToggleDepts && btnToggleItems && tabDeptsContent && tabItemsContent) {
-            btnToggleDepts.addEventListener('click', () => {
-                btnToggleDepts.style.background = '#d97706';
-                btnToggleDepts.style.color = 'white';
-                btnToggleItems.style.background = 'transparent';
-                btnToggleItems.style.color = '#d97706';
-                tabDeptsContent.style.display = 'flex';
-                tabItemsContent.style.display = 'none';
-                renderDeptDiscounts();
+        const setActiveOverrideTab = (activeKey) => {
+            const tabs = [
+                { key: 'depts', btn: btnToggleDepts, panel: tabDeptsContent, render: renderDeptDiscounts },
+                { key: 'servicetypes', btn: btnToggleServiceTypes, panel: tabServiceTypesContent, render: renderServiceTypeDiscounts },
+                { key: 'items', btn: btnToggleItems, panel: tabItemsContent, render: renderItemDiscounts }
+            ];
+            tabs.forEach(t => {
+                if (!t.btn || !t.panel) return;
+                const isAct = (t.key === activeKey);
+                t.btn.style.background = isAct ? '#d97706' : 'transparent';
+                t.btn.style.color = isAct ? 'white' : '#d97706';
+                t.panel.style.display = isAct ? 'flex' : 'none';
+                if (isAct && typeof t.render === 'function') t.render();
             });
+        };
 
-            btnToggleItems.addEventListener('click', () => {
-                btnToggleItems.style.background = '#d97706';
-                btnToggleItems.style.color = 'white';
-                btnToggleDepts.style.background = 'transparent';
-                btnToggleDepts.style.color = '#d97706';
-                tabItemsContent.style.display = 'flex';
-                tabDeptsContent.style.display = 'none';
-                renderItemDiscounts();
-            });
-        }
+        if (btnToggleDepts) btnToggleDepts.addEventListener('click', () => setActiveOverrideTab('depts'));
+        if (btnToggleServiceTypes) btnToggleServiceTypes.addEventListener('click', () => setActiveOverrideTab('servicetypes'));
+        if (btnToggleItems) btnToggleItems.addEventListener('click', () => setActiveOverrideTab('items'));
 
         const btnClearOverrides = document.getElementById('btn-clear-overrides');
         if (btnClearOverrides) {
             btnClearOverrides.addEventListener('click', () => {
-                if (confirm("Are you sure you want to clear all custom department and item overrides for this unit?")) {
+                if (confirm("Are you sure you want to clear all custom department, service type, and item overrides for this unit?")) {
                     window.customDeptDiscounts = {};
                     window.customItemDiscounts = {};
+                    window.customServiceTypeDiscounts = {};
                     const activeUnit = getActiveOverrideUnit();
                     localStorage.removeItem(`customDeptDiscounts_${activeUnit}`);
                     localStorage.removeItem(`customItemDiscounts_${activeUnit}`);
+                    localStorage.removeItem(`customServiceTypeDiscounts_${activeUnit}`);
                     
                     const searchDeptInput = document.getElementById('search-override-dept');
                     if (searchDeptInput) searchDeptInput.value = '';
+                    const searchStInput = document.getElementById('search-override-servicetype');
+                    if (searchStInput) searchStInput.value = '';
                     const searchItemInput = document.getElementById('search-override-item');
                     if (searchItemInput) searchItemInput.value = '';
                     
                     renderDeptDiscounts();
+                    renderServiceTypeDiscounts();
                     renderItemDiscounts();
                 }
             });
@@ -13520,10 +13990,109 @@
                     if (e.target.value === '') {
                         delete window.customDeptDiscounts[dept];
                     } else {
-                        const val = parseInt(e.target.value, 10);
+                        const val = parseFloat(e.target.value);
                         window.customDeptDiscounts[dept] = Math.min(100, Math.max(0, isNaN(val) ? 0 : val));
                     }
                     localStorage.setItem(`customDeptDiscounts_${activeUnit}`, JSON.stringify(window.customDeptDiscounts));
+                }
+            });
+        }
+
+        // Service Type Name Manual Overrides search, add & discount input
+        const searchStInput = document.getElementById('search-override-servicetype');
+        if (searchStInput) {
+            searchStInput.addEventListener('input', renderServiceTypeDiscounts);
+            searchStInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    document.getElementById('btn-add-override-servicetype')?.click();
+                }
+            });
+        }
+        const btnAddSt = document.getElementById('btn-add-override-servicetype');
+        if (btnAddSt && searchStInput) {
+            btnAddSt.addEventListener('click', () => {
+                const typed = searchStInput.value.trim();
+                if (!typed) return;
+                const exists = allServiceTypesList.some(s => s.toLowerCase() === typed.toLowerCase());
+                if (!exists) {
+                    allServiceTypesList.push(typed);
+                    allServiceTypesList.sort((a, b) => a.localeCompare(b));
+                }
+                const activeUnit = getActiveOverrideUnit();
+                if (window.customServiceTypeDiscounts[typed] === undefined) {
+                    window.customServiceTypeDiscounts[typed] = 0;
+                    localStorage.setItem(`customServiceTypeDiscounts_${activeUnit}`, JSON.stringify(window.customServiceTypeDiscounts));
+                }
+                searchStInput.value = '';
+                refreshOverrideServiceTypes();
+            });
+        }
+        const listStDiv = document.getElementById('list-override-servicetypes');
+        if (listStDiv) {
+            listStDiv.addEventListener('input', e => {
+                if (e.target.classList.contains('servicetype-discount-input')) {
+                    const stName = e.target.getAttribute('data-servicetype');
+                    const activeUnit = getActiveOverrideUnit();
+                    if (e.target.value === '') {
+                        delete window.customServiceTypeDiscounts[stName];
+                    } else {
+                        const val = parseFloat(e.target.value);
+                        window.customServiceTypeDiscounts[stName] = Math.min(100, Math.max(0, isNaN(val) ? 0 : val));
+                    }
+                    localStorage.setItem(`customServiceTypeDiscounts_${activeUnit}`, JSON.stringify(window.customServiceTypeDiscounts));
+                }
+            });
+        }
+
+        // Exclude Specific Service Types controls
+        const inputExclSt = document.getElementById('input-exclude-servicetype');
+        const btnAddExclSt = document.getElementById('btn-add-exclude-servicetype');
+        const btnClearExclSt = document.getElementById('btn-clear-excluded-servicetypes');
+        const chipsExclSt = document.getElementById('excluded-servicetypes-chips');
+
+        const addExcludedServiceType = () => {
+            if (!inputExclSt) return;
+            const val = inputExclSt.value.trim();
+            if (!val) return;
+            if (!Array.isArray(window.excludedServiceTypes)) window.excludedServiceTypes = [];
+            const already = window.excludedServiceTypes.some(x => x.toLowerCase() === val.toLowerCase());
+            if (!already) {
+                window.excludedServiceTypes.push(val);
+                const activeUnit = getActiveOverrideUnit();
+                localStorage.setItem(`excludedServiceTypes_${activeUnit}`, JSON.stringify(window.excludedServiceTypes));
+                if (!allServiceTypesList.some(s => s.toLowerCase() === val.toLowerCase())) {
+                    allServiceTypesList.push(val);
+                    allServiceTypesList.sort((a, b) => a.localeCompare(b));
+                }
+            }
+            inputExclSt.value = '';
+            renderExcludedServiceTypes();
+        };
+
+        if (btnAddExclSt) btnAddExclSt.addEventListener('click', addExcludedServiceType);
+        if (inputExclSt) {
+            inputExclSt.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); addExcludedServiceType(); }
+            });
+        }
+        if (btnClearExclSt) {
+            btnClearExclSt.addEventListener('click', () => {
+                window.excludedServiceTypes = [];
+                const activeUnit = getActiveOverrideUnit();
+                localStorage.removeItem(`excludedServiceTypes_${activeUnit}`);
+                renderExcludedServiceTypes();
+            });
+        }
+        if (chipsExclSt) {
+            chipsExclSt.addEventListener('click', e => {
+                const remBtn = e.target.closest('.btn-remove-excluded-st');
+                if (remBtn) {
+                    const target = remBtn.getAttribute('data-st');
+                    window.excludedServiceTypes = (window.excludedServiceTypes || []).filter(x => x !== target);
+                    const activeUnit = getActiveOverrideUnit();
+                    localStorage.setItem(`excludedServiceTypes_${activeUnit}`, JSON.stringify(window.excludedServiceTypes));
+                    renderExcludedServiceTypes();
                 }
             });
         }
@@ -13639,7 +14208,57 @@
         }
 
         renderDeptDiscounts();
+        renderServiceTypeDiscounts();
+        renderExcludedServiceTypes();
         renderItemDiscounts();
+    }
+
+    function renderServiceTypeDiscounts() {
+        const searchInput = document.getElementById('search-override-servicetype');
+        const searchVal = searchInput ? searchInput.value.toLowerCase().trim() : '';
+        const listDiv = document.getElementById('list-override-servicetypes');
+        if (!listDiv) return;
+
+        const filtered = allServiceTypesList.filter(st =>
+            st.toLowerCase().includes(searchVal)
+        );
+
+        if (filtered.length === 0) {
+            listDiv.innerHTML = '<tr><td colspan="2" style="padding: 0.5rem; font-size: 0.72rem; color: var(--text-muted); text-align: center;">No matching Service Types — click "+ Add" to add it</td></tr>';
+            return;
+        }
+
+        listDiv.innerHTML = filtered.map(st => {
+            const val = (window.customServiceTypeDiscounts && window.customServiceTypeDiscounts[st] !== undefined) ? window.customServiceTypeDiscounts[st] : '';
+            const safeSt = st.replace(/"/g, '&quot;');
+            return `
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                    <td style="padding: 0.35rem 0.5rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--text-main); font-weight: 500;" title="${safeSt}">${st}</td>
+                    <td style="padding: 0.35rem 0.5rem; text-align: center;">
+                        <input type="number" step="0.5" class="override-input servicetype-discount-input" data-servicetype="${safeSt}" value="${val}" min="0" max="100" placeholder="0" style="width: 50px; padding: 0.15rem 0.25rem; font-size: 0.72rem; border-radius: 4px; border: 1px solid var(--border); background: var(--bg-page); color: var(--text-main); text-align: center; margin: 0 auto; display: block;">
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    function renderExcludedServiceTypes() {
+        const chipsDiv = document.getElementById('excluded-servicetypes-chips');
+        const clearBtn = document.getElementById('btn-clear-excluded-servicetypes');
+        if (!chipsDiv) return;
+        const list = Array.isArray(window.excludedServiceTypes) ? window.excludedServiceTypes : [];
+        if (clearBtn) clearBtn.style.display = list.length > 0 ? 'inline-block' : 'none';
+        if (list.length === 0) {
+            chipsDiv.innerHTML = '';
+            return;
+        }
+        chipsDiv.innerHTML = list.map(st => {
+            const safeSt = st.replace(/"/g, '&quot;');
+            return `<span style="display:inline-flex; align-items:center; gap:0.25rem; background:rgba(239,68,68,0.12); color:#f87171; border:1px solid rgba(239,68,68,0.35); border-radius:999px; padding:0.12rem 0.5rem; font-size:0.68rem; font-weight:700;">
+                <span>${st}</span>
+                <button type="button" class="btn-remove-excluded-st" data-st="${safeSt}" title="Remove exclusion" style="background:none; border:none; color:#f87171; cursor:pointer; font-size:0.78rem; line-height:1; padding:0;">&times;</button>
+            </span>`;
+        }).join('');
     }
 
     function renderDeptDiscounts() {
