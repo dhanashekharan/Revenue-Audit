@@ -4568,6 +4568,17 @@
             uomLabel = 'sec';
         }
 
+        // Check whether slabs have fractional bounds (e.g. 0.5 hr) or mixed UOMs
+        const hasFractionalBounds = slabs.some(s => {
+            const lo = parseSlotBoundNumber(s.from_unit, 0);
+            const hi = parseSlotBoundNumber(s.to_unit, 0);
+            return (Math.abs(lo - Math.round(lo)) > 1e-6) || (isFinite(hi) && Math.abs(hi - Math.round(hi)) > 1e-6);
+        });
+        const roundUsage = (val) => {
+            if (hasFractionalBounds) return Math.round(val * 10000) / 10000;
+            return Math.abs(val - Math.round(val)) < 1e-6 ? Math.round(val) : Math.ceil(val);
+        };
+
         let usageVal = null;
         let usageSource = '';
         const start = (typeof parseExcelDate === 'function') ? parseExcelDate(startDateVal) : null;
@@ -4578,27 +4589,27 @@
         }
         if (start && end && end > start) {
             const rawDur = (end - start) / divisorMs;
-            // Round up fractional units slightly above boundary (e.g. 30.2 min -> 31 min -> 31-60 slot) while preserving exact boundaries (800.0 -> 800)
-            usageVal = Math.abs(rawDur - Math.round(rawDur)) < 1e-6 ? Math.round(rawDur) : Math.ceil(rawDur);
+            // Round up fractional units slightly above boundary (e.g. 30.2 min -> 31 min -> 31-60 slot) while preserving exact boundaries (800.0 -> 800) and fractional slabs (0.5 hr)
+            usageVal = roundUsage(rawDur);
             usageSource = 'Start/End Duration';
         }
         if (usageVal === null && rawDurationVal !== null && rawDurationVal !== undefined && rawDurationVal !== '') {
             const parsedDur = parseUsageDurationValue(rawDurationVal, uomCode);
             if (parsedDur !== null && parsedDur > 0) {
-                usageVal = Math.abs(parsedDur - Math.round(parsedDur)) < 1e-6 ? Math.round(parsedDur) : Math.ceil(parsedDur);
+                usageVal = roundUsage(parsedDur);
                 usageSource = 'Duration Column';
             }
         }
         if (usageVal === null && rawQtyVal !== null && rawQtyVal !== undefined && rawQtyVal !== '') {
             const parsedQty = parseUsageDurationValue(rawQtyVal, uomCode);
             if (parsedQty !== null && parsedQty > 0) {
-                usageVal = Math.abs(parsedQty - Math.round(parsedQty)) < 1e-6 ? Math.round(parsedQty) : Math.ceil(parsedQty);
+                usageVal = roundUsage(parsedQty);
                 usageSource = 'Billed Qty / Units';
             }
         }
         if (usageVal === null && quantity !== null && quantity !== undefined && !isNaN(Number(quantity)) && Number(quantity) > 0) {
             const nq = Number(quantity);
-            usageVal = Math.abs(nq - Math.round(nq)) < 1e-6 ? Math.round(nq) : Math.ceil(nq);
+            usageVal = roundUsage(nq);
             usageSource = 'Billed Qty';
         }
         if (usageVal === null) {
@@ -4606,28 +4617,38 @@
             usageSource = 'Default First Slot';
         }
 
-        // Always sort slabs ascending by numeric (from_unit, to_unit) so range lookup is deterministic
+        // Convert slab bounds to target uomCode if an individual slab row uses a different unit (e.g., mixed H and M slabs)
+        const toTargetUom = (val, rowUom) => {
+            if (!isFinite(val)) return val;
+            const rCode = normalizeSlotUomCode(rowUom || uomCode);
+            if (rCode === uomCode) return val;
+            const factorToMin = { S: 1 / 60, M: 1, H: 60, D: 1440 };
+            const mins = val * (factorToMin[rCode] || 1);
+            return mins / (factorToMin[uomCode] || 1);
+        };
+
+        // Always sort slabs ascending by normalized (from_unit, to_unit) so range lookup is deterministic
         const sortedSlabs = slabs.slice().sort((a, b) => {
-            const aLo = parseSlotBoundNumber(a.from_unit, 0);
-            const bLo = parseSlotBoundNumber(b.from_unit, 0);
+            const aLo = toTargetUom(parseSlotBoundNumber(a.from_unit, 0), a.uomid || a.unit);
+            const bLo = toTargetUom(parseSlotBoundNumber(b.from_unit, 0), b.uomid || b.unit);
             if (aLo !== bLo) return aLo - bLo;
-            return parseSlotBoundNumber(a.to_unit, Infinity) - parseSlotBoundNumber(b.to_unit, Infinity);
+            return toTargetUom(parseSlotBoundNumber(a.to_unit, Infinity), a.uomid || a.unit) - toTargetUom(parseSlotBoundNumber(b.to_unit, Infinity), b.uomid || b.unit);
         });
 
         let matchedSlab = sortedSlabs.find(s => {
-            const lo = parseSlotBoundNumber(s.from_unit, 0);
-            const hi = parseSlotBoundNumber(s.to_unit, Infinity);
+            const lo = toTargetUom(parseSlotBoundNumber(s.from_unit, 0), s.uomid || s.unit);
+            const hi = toTargetUom(parseSlotBoundNumber(s.to_unit, Infinity), s.uomid || s.unit);
             return usageVal >= lo && usageVal <= hi;
         });
 
         // If usageVal fell inside a small gap between adjacent slabs (e.g., 30.5 between 0-30 and 31-60), pick the next ceiling slab whose hi >= usageVal
         if (!matchedSlab) {
-            matchedSlab = sortedSlabs.find(s => usageVal <= parseSlotBoundNumber(s.to_unit, Infinity));
+            matchedSlab = sortedSlabs.find(s => usageVal <= toTargetUom(parseSlotBoundNumber(s.to_unit, Infinity), s.uomid || s.unit));
         }
 
         let exceededMax = false;
         if (!matchedSlab) {
-            const firstLo = parseSlotBoundNumber(sortedSlabs[0].from_unit, 0);
+            const firstLo = toTargetUom(parseSlotBoundNumber(sortedSlabs[0].from_unit, 0), sortedSlabs[0].uomid || sortedSlabs[0].unit);
             if (usageVal < firstLo) {
                 matchedSlab = sortedSlabs[0];
             } else {
@@ -4674,13 +4695,43 @@
         const ratesObj = (item.rates && typeof item.rates === 'object') ? item.rates : {};
         const normRates = {};
         const origKeyByNorm = {};
+        const registerNormRate = (rawKey, val, labelOverride) => {
+            const nk = normalizeBedKey(rawKey);
+            if (!nk) return;
+            if (normRates[nk] === undefined) {
+                normRates[nk] = val;
+                origKeyByNorm[nk] = labelOverride || rawKey;
+            }
+        };
         for (const k in ratesObj) {
             const v = ratesObj[k];
             if (typeof v === 'number' && !isNaN(v) && v >= 0) {
-                const nk = normalizeBedKey(k);
-                if (nk) {
-                    normRates[nk] = v;
-                    if (!origKeyByNorm[nk]) origKeyByNorm[nk] = k;
+                if (k.includes('/')) {
+                    // Split slash-grouped MedMantra headers on the fly (e.g. "DELUX / DELUX SINDOORI / APOLLO SUITE")
+                    // so individual ward names match cleanly and giant concatenated strings never hijack substring length!
+                    k.split('/').forEach(part => {
+                        const p = normalizeBedKey(part);
+                        if (!p) return;
+                        registerNormRate(p, v, part.trim());
+                        if (p === 'SEMIPRIVATE') registerNormRate('SEMI PRIVATE', v, 'SEMI PRIVATE');
+                        if (p === 'SPL SEMI PRIVATE' || p === 'SPL SEMIPRIVATE') registerNormRate('SPECIAL SEMI PRIVATE', v, 'SPECIAL SEMI PRIVATE');
+                        if (p === 'DELUX') registerNormRate('DELUXE', v, 'DELUX');
+                        if (p === 'DELUXE') registerNormRate('DELUX', v, 'DELUXE');
+                        if (p === 'DELUX SINDOORI') registerNormRate('DELUX SINDOORI BLOCK', v, 'DELUX SINDOORI');
+                        if (p === 'DAY CARE') registerNormRate('DAYCARE', v, 'DAY CARE');
+                        if (p === 'DAYCARE') registerNormRate('DAY CARE', v, 'DAYCARE');
+                        if (p === 'STANDARD') registerNormRate('STANDARD BED', v, 'STANDARD');
+                    });
+                } else {
+                    const nk = normalizeBedKey(k);
+                    if (nk) {
+                        normRates[nk] = v;
+                        origKeyByNorm[nk] = k;
+                        if (nk === 'DELUX' && normRates['DELUXE'] === undefined) { normRates['DELUXE'] = v; origKeyByNorm['DELUXE'] = k; }
+                        if (nk === 'DELUXE' && normRates['DELUX'] === undefined) { normRates['DELUX'] = v; origKeyByNorm['DELUX'] = k; }
+                        if (nk === 'SEMIPRIVATE' && normRates['SEMI PRIVATE'] === undefined) { normRates['SEMI PRIVATE'] = v; origKeyByNorm['SEMI PRIVATE'] = k; }
+                        if (nk === 'DAYCARE' && normRates['DAY CARE'] === undefined) { normRates['DAY CARE'] = v; origKeyByNorm['DAY CARE'] = k; }
+                    }
                 }
             }
         }
@@ -4699,62 +4750,104 @@
         const cleanNorm = normalizeBedKey(cleanedRoom);
         const simpleNorm = normalizeBedKey(typeof toSimpleRoom === 'function' ? toSimpleRoom(cleanedRoom || roomCategory || '') : '');
 
-        // 1. Direct exact normalized key match (handles ANY custom hospital bed category!)
+        // Helper: safe whole-token containment (so "PRIVATE" doesn't match "SEMI PRIVATE", "DELUX" doesn't match "SUPER DELUXE", etc.)
+        const hasWholePhrase = (haystack, needle) => {
+            if (!haystack || !needle) return false;
+            if (haystack === needle) return true;
+            const paddedH = ' ' + haystack + ' ';
+            return paddedH.includes(' ' + needle + ' ');
+        };
+        const isUnsafeCrossTier = (patientBed, candidateKey) => {
+            if (candidateKey === 'PRIVATE' && patientBed.includes('SEMI')) return true;
+            if (candidateKey === 'SEMI' && !patientBed.includes('SEMI')) return true;
+            if (candidateKey.includes('SPECIAL') && !patientBed.includes('SPECIAL') && !patientBed.includes('SPL')) return true;
+            if (candidateKey.includes('PLATINUM') && !patientBed.includes('PLATINUM')) return true;
+            if (candidateKey.includes('PRESIDENTIAL') && !patientBed.includes('PRESIDENTIAL')) return true;
+            if (candidateKey.includes('MAHARAJA') && !patientBed.includes('MAHARAJA')) return true;
+            if (candidateKey.includes('APOLLO SUITE') && !patientBed.includes('APOLLO')) return true;
+            if (candidateKey.includes('SINDOORI') && !patientBed.includes('SINDOORI')) return true;
+            if (candidateKey.includes('SUPER DELUX') && !patientBed.includes('SUPER')) return true;
+            if (candidateKey.includes('BARIATRIC') && !patientBed.includes('BARIATRIC')) return true;
+            return false;
+        };
+
+        // 1. Direct exact normalized key match (checks exact patient roomCategory FIRST before cleanedRoom!)
         for (const candidate of [rawNorm, cleanNorm, simpleNorm]) {
             if (candidate && normRates[candidate] !== undefined) {
                 return { rate: normRates[candidate], matchedBed: origKeyByNorm[candidate] };
             }
         }
 
-        // 2. Match via Configured Bed Category Aliases (handles user-added/modified categories)
+        // 2. Match via Configured Bed Category Aliases (Strict Tiered Specificity: Exact > Patient-contains-Alias (longest) > Alias-contains-Patient (SHORTEST, never luxury upgrade!))
         const bedCats = (typeof window.getApolloBedCategories === 'function') ? window.getApolloBedCategories() : DEFAULT_APOLLO_BED_CATEGORIES;
         const searchStr = rawNorm || cleanNorm || simpleNorm;
+        const lookupCatRate = (cat) => {
+            const catLabelNorm = normalizeBedKey(cat.label);
+            const allAliases = [catLabelNorm, ...(cat.aliases || []).map(a => normalizeBedKey(a))].filter(Boolean);
+            if (normRates[catLabelNorm] !== undefined) {
+                return { rate: normRates[catLabelNorm], matchedBed: origKeyByNorm[catLabelNorm] };
+            }
+            for (const al of allAliases) {
+                if (normRates[al] !== undefined) {
+                    return { rate: normRates[al], matchedBed: origKeyByNorm[al] };
+                }
+            }
+            if (cat.canonicalField && typeof item[cat.canonicalField] === 'number' && !isNaN(item[cat.canonicalField])) {
+                return { rate: item[cat.canonicalField], matchedBed: cat.label };
+            }
+            return null;
+        };
+
         if (searchStr) {
-            // Find the most specific matching bed category (longest alias match wins so "SEMI PRIVATE" beats "PRIVATE" and "CTVS ICU" beats "ICU")
-            let bestCatMatch = null;
-            let bestAliasLen = 0;
+            let exactMatch = null;
+            let containedMatch = null, containedBestLen = 0;
+            let supersetMatch = null, supersetShortestLen = Infinity;
+
             for (const cat of bedCats) {
                 const catLabelNorm = normalizeBedKey(cat.label);
                 const allAliases = [catLabelNorm, ...(cat.aliases || []).map(a => normalizeBedKey(a))].filter(Boolean);
+                let matchedTier = 0, matchedMetric = 0;
+
                 for (const alias of allAliases) {
-                    if (searchStr === alias || (alias.length >= 2 && (searchStr.includes(alias) || alias.includes(searchStr)))) {
-                        // Guard: prevent "PRIVATE" from matching "SEMI PRIVATE"
-                        if (alias === 'PRIVATE' && searchStr.includes('SEMI')) continue;
-                        if (alias === 'DELUXE' && searchStr.includes('SUPER DELUXE')) continue;
-                        if (alias.length > bestAliasLen) {
-                            // Check if this category actually has a rate stored in normRates or canonical field
-                            let resolvedVal = null;
-                            let resolvedLabel = cat.label;
-                            if (normRates[catLabelNorm] !== undefined) {
-                                resolvedVal = normRates[catLabelNorm];
-                                resolvedLabel = origKeyByNorm[catLabelNorm];
-                            } else {
-                                for (const al of allAliases) {
-                                    if (normRates[al] !== undefined) {
-                                        resolvedVal = normRates[al];
-                                        resolvedLabel = origKeyByNorm[al];
-                                        break;
-                                    }
-                                }
-                            }
-                            if (resolvedVal === null && cat.canonicalField && typeof item[cat.canonicalField] === 'number' && !isNaN(item[cat.canonicalField])) {
-                                resolvedVal = item[cat.canonicalField];
-                            }
-                            if (resolvedVal !== null) {
-                                bestAliasLen = alias.length;
-                                bestCatMatch = { rate: resolvedVal, matchedBed: resolvedLabel };
-                            }
+                    if (!alias || alias.length < 2) continue;
+                    if (searchStr === alias) {
+                        matchedTier = 3; matchedMetric = alias.length; break;
+                    }
+                    if (!isUnsafeCrossTier(searchStr, alias) && hasWholePhrase(searchStr, alias)) {
+                        if (matchedTier < 2 || (matchedTier === 2 && alias.length > matchedMetric)) {
+                            matchedTier = 2; matchedMetric = alias.length;
+                        }
+                    } else if (!isUnsafeCrossTier(searchStr, alias) && hasWholePhrase(alias, searchStr)) {
+                        if (matchedTier < 1 || (matchedTier === 1 && alias.length < matchedMetric)) {
+                            matchedTier = 1; matchedMetric = alias.length;
                         }
                     }
                 }
+                if (matchedTier === 0) continue;
+                const foundRate = lookupCatRate(cat);
+                if (!foundRate) continue;
+
+                if (matchedTier === 3) {
+                    exactMatch = foundRate; break;
+                } else if (matchedTier === 2 && matchedMetric > containedBestLen) {
+                    containedBestLen = matchedMetric;
+                    containedMatch = foundRate;
+                } else if (matchedTier === 1 && matchedMetric < supersetShortestLen) {
+                    supersetShortestLen = matchedMetric;
+                    supersetMatch = foundRate;
+                }
             }
-            if (bestCatMatch) return bestCatMatch;
+            if (exactMatch) return exactMatch;
+            if (containedMatch) return containedMatch;
+            if (supersetMatch) return supersetMatch;
         }
 
-        // 3. Direct ICU / Critical Care family priority fallback (ensures ICU ALWAYS picks ICU rate!)
+        // 3. Direct ICU / Critical Care family priority fallback (ensures ICU ALWAYS picks ICU rate when present!)
         const isICUFamily = /\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|INTENSIVE|CRITICAL\s*CARE|CORONARY|NEONATAL|PEDIATRIC\s*ICU|STEP\s*DOWN|CTVS\s*ICU|NEURO\s*ICU/i.test(searchStr);
         if (isICUFamily) {
-            // Check any ICU-related key in normRates first
+            for (const icuPref of ['ICU', 'CCU', 'ICCU', 'HDU', 'NICU', 'PICU', 'MICU', 'SICU', 'SDU']) {
+                if (normRates[icuPref] !== undefined) return { rate: normRates[icuPref], matchedBed: origKeyByNorm[icuPref] };
+            }
             for (const nk in normRates) {
                 if (/\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|CRITICAL|INTENSIVE/i.test(nk)) {
                     return { rate: normRates[nk], matchedBed: origKeyByNorm[nk] };
@@ -4765,38 +4858,70 @@
             }
         }
 
-        // 4. Longest-key substring match across any dynamically uploaded bed column in item.rates
+        // 4. Whole-phrase match across dynamically uploaded bed keys in item.rates (Patient-contains-Key longest > Key-contains-Patient SHORTEST; blocks cross-tier luxury jumps!)
         if (searchStr) {
-            let bestKey = null;
-            let bestLen = 0;
+            let bestContainedKey = null, bestContainedLen = 0;
+            let bestSupersetKey = null, bestSupersetShortestLen = Infinity;
             for (const nk in normRates) {
-                if (nk === 'PRIVATE' && searchStr.includes('SEMI')) continue;
-                if (nk.length >= 2 && (searchStr.includes(nk) || nk.includes(searchStr))) {
-                    if (nk.length > bestLen) {
-                        bestLen = nk.length;
-                        bestKey = nk;
-                    }
+                if (nk.length < 2 || isUnsafeCrossTier(searchStr, nk)) continue;
+                if (hasWholePhrase(searchStr, nk)) {
+                    if (nk.length > bestContainedLen) { bestContainedLen = nk.length; bestContainedKey = nk; }
+                } else if (hasWholePhrase(nk, searchStr)) {
+                    if (nk.length < bestSupersetShortestLen) { bestSupersetShortestLen = nk.length; bestSupersetKey = nk; }
                 }
             }
-            if (bestKey) {
-                return { rate: normRates[bestKey], matchedBed: origKeyByNorm[bestKey] };
-            }
+            if (bestContainedKey) return { rate: normRates[bestContainedKey], matchedBed: origKeyByNorm[bestContainedKey] };
+            if (bestSupersetKey) return { rate: normRates[bestSupersetKey], matchedBed: origKeyByNorm[bestSupersetKey] };
         }
 
-        // 5. Canonical ward field fallbacks
-        if (searchStr.includes('SUITE') && typeof item.suite === 'number') return { rate: item.suite, matchedBed: 'Suite' };
-        if ((searchStr.includes('EXECUTIVE') || searchStr.includes('DELUXE')) && typeof item.executive === 'number') return { rate: item.executive, matchedBed: 'Executive/Deluxe' };
-        if ((searchStr.includes('SEMI') || searchStr.includes('2 SHARING') || searchStr.includes('TWIN') || searchStr.includes('DOUBLE')) && typeof item.sharing_2 === 'number') return { rate: item.sharing_2, matchedBed: 'Semi Private' };
-        if ((searchStr.includes('SINGLE') || searchStr.includes('PRIVATE') || searchStr.includes('CABIN')) && typeof item.single === 'number') return { rate: item.single, matchedBed: 'Single Private' };
-        if ((searchStr.includes('GENERAL') || searchStr.includes('4 SHARING') || searchStr.includes('GW') || searchStr.includes('STANDARD')) && typeof item.sharing_4 === 'number') return { rate: item.sharing_4, matchedBed: 'General Ward' };
+        // 5. Canonical ward family fallbacks (checks matching tier keys in normRates + canonical fields)
+        const pickFromNorm = (keys) => {
+            for (const k of keys) {
+                if (normRates[k] !== undefined) return { rate: normRates[k], matchedBed: origKeyByNorm[k] };
+            }
+            return null;
+        };
+        if (searchStr.includes('SUITE')) {
+            const r = pickFromNorm(searchStr.includes('APOLLO') ? ['APOLLO SUITE', 'SUITE', 'SUITE ROOM'] : ['SUITE', 'SUITE ROOM', 'APOLLO SUITE']);
+            if (r) return r;
+            if (typeof item.suite === 'number') return { rate: item.suite, matchedBed: 'Suite' };
+        }
+        if (searchStr.includes('EXECUTIVE') || searchStr.includes('DELUX')) {
+            const r = pickFromNorm(searchStr.includes('EXECUTIVE') ? ['EXECUTIVE ROOM', 'EXECUTIVE', 'SINGLE ROOM', 'DELUX', 'DELUXE'] : ['DELUX', 'DELUXE', 'DELUXE ROOM', 'DELUX SINDOORI BLOCK', 'EXECUTIVE ROOM']);
+            if (r) return r;
+            if (typeof item.executive === 'number') return { rate: item.executive, matchedBed: 'Executive/Deluxe' };
+        }
+        if (searchStr.includes('SEMI') || searchStr.includes('2 SHARING') || searchStr.includes('TWIN') || searchStr.includes('DOUBLE')) {
+            const r = pickFromNorm(['SEMI PRIVATE', 'SEMIPRIVATE', 'SPECIAL SEMI PRIVATE', '2 SHARING', 'TWIN']);
+            if (r) return r;
+            if (typeof item.sharing_2 === 'number') return { rate: item.sharing_2, matchedBed: 'Semi Private' };
+        }
+        if (searchStr.includes('SINGLE') || searchStr.includes('PRIVATE') || searchStr.includes('CABIN')) {
+            const r = pickFromNorm(['SINGLE ROOM', 'SINGLE PRIVATE', 'PRIVATE', 'PRIVATE ROOM', 'EXECUTIVE ROOM']);
+            if (r) return r;
+            if (typeof item.single === 'number') return { rate: item.single, matchedBed: 'Single Private' };
+        }
+        if (searchStr.includes('GENERAL') || searchStr.includes('4 SHARING') || searchStr.includes('GW') || searchStr.includes('STANDARD') || searchStr.includes('EMERGENCY') || searchStr.includes('WARD')) {
+            const r = pickFromNorm(['STANDARD BED', 'STANDARD', 'STANDARD WARD', 'GENERAL WARD', 'EMERGENCY', 'GW', '4 SHARING']);
+            if (r) return r;
+            if (typeof item.sharing_4 === 'number') return { rate: item.sharing_4, matchedBed: 'General Ward' };
+        }
 
-        // 6. Base / Standard rate fallback (ONLY from this same item in this same hospital SOC!)
+        // 6. Safe Base / Standard rate fallback (NEVER silently jump to alphabetical index 0 like "APOLLO SUITE"!)
         if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate' };
         if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate' };
-        if (typeof item.sharing_4 === 'number' && !isNaN(item.sharing_4)) return { rate: item.sharing_4, matchedBed: 'General Ward' };
-        if (typeof item.single === 'number' && !isNaN(item.single)) return { rate: item.single, matchedBed: 'Single Private' };
-        if (typeof item.icu === 'number' && !isNaN(item.icu)) return { rate: item.icu, matchedBed: 'ICU' };
-        if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD' };
+        const safeBase = pickFromNorm(['STANDARD', 'STANDARD BED', 'STANDARD WARD', 'GENERAL WARD', 'EMERGENCY', 'SINGLE ROOM', 'SEMI PRIVATE', 'ICU']);
+        if (safeBase) return { rate: safeBase.rate, matchedBed: `${safeBase.matchedBed} [Fallback]` };
+        if (typeof item.sharing_4 === 'number' && !isNaN(item.sharing_4)) return { rate: item.sharing_4, matchedBed: 'General Ward [Fallback]' };
+        if (typeof item.single === 'number' && !isNaN(item.single)) return { rate: item.single, matchedBed: 'Single Private [Fallback]' };
+        if (typeof item.icu === 'number' && !isNaN(item.icu)) return { rate: item.icu, matchedBed: 'ICU [Fallback]' };
+        if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD [Fallback]' };
+        // Final deterministic fallback: pick the LOWEST non-zero rate rather than extreme luxury Suite!
+        let minKey = null, minVal = Infinity;
+        for (const nk in normRates) {
+            if (normRates[nk] > 0 && normRates[nk] < minVal) { minVal = normRates[nk]; minKey = nk; }
+        }
+        if (minKey) return { rate: normRates[minKey], matchedBed: `${origKeyByNorm[minKey]} [Fallback]` };
         const firstAny = Object.keys(normRates)[0];
         if (firstAny) return { rate: normRates[firstAny], matchedBed: origKeyByNorm[firstAny] };
 
@@ -4824,21 +4949,30 @@
         if (cat.includes("CTVS ICU") || cat.includes("MICU") || cat.includes("SICU") || cat.includes("NEURO ICU") || cat.includes("ICU") || cat.includes("INTENSIVE") || cat.includes("CRITICAL CARE") || cat.includes("KTU")) {
             return "ICU";
         }
-        // 2. Suites, Deluxe, Executive
-        if (cat.includes("SUITE") || cat.includes("PLATINUM SUITE")) {
+        // 2. Suites, Deluxe, Executive (preserve distinct sub-tiers like APOLLO SUITE vs SUITE, DELUX vs DELUX SINDOORI!)
+        if (cat.includes("APOLLO SUITE")) {
+            return "APOLLO SUITE";
+        }
+        if (cat.includes("PRESIDENTIAL SUITE")) {
+            return "PRESIDENTIAL SUITE";
+        }
+        if (cat.includes("PLATINUM SUITE")) {
+            return "PLATINUM SUITE";
+        }
+        if (cat.includes("SUITE")) {
             return "SUITE";
         }
         if (cat.includes("EXECUTIVE")) {
             return "EXECUTIVE";
         }
-        if (cat.includes("DELUXE")) {
+        if (cat.includes("DELUXE") || cat.includes("DELUX")) {
             return "DELUXE";
         }
         // 3. Semi-Private & Triple Sharing BEFORE Single/Private and BEFORE generic Ward
         if (cat.includes("TRIPLE") || cat.includes("3 SHARING") || cat.includes("3-SHARING")) {
             return "TRIPLE SHARING";
         }
-        if (cat.includes("2 SHARING") || cat.includes("2-SHARING") || cat.includes("TWIN") || cat.includes("DOUBLE BEDDED") || cat.includes("SEMI PRIVATE") || cat.includes("SEMI-PRIVATE") || cat.includes("DOUBLE BED") || cat.includes("SEMI CABIN")) {
+        if (cat.includes("2 SHARING") || cat.includes("2-SHARING") || cat.includes("TWIN") || cat.includes("DOUBLE BEDDED") || cat.includes("SEMI PRIVATE") || cat.includes("SEMI-PRIVATE") || cat.includes("SEMIPRIVATE") || cat.includes("DOUBLE BED") || cat.includes("SEMI CABIN")) {
             return "SEMI PRIVATE";
         }
         // 4. Single / Private
@@ -18820,9 +18954,8 @@ Claims & Billing Assurance Desk
             const out = [];
             const txt = String(rawHeader || '').trim();
             if (!txt) return out;
-            const normFull = normalizeBedKey(txt);
-            if (normFull) out.push(normFull);
             if (txt.includes('/')) {
+                // Only emit clean individual ward names (never the giant concatenated header string, which could skew substring matching!)
                 txt.split('/').forEach(part => {
                     const p = normalizeBedKey(part);
                     if (!p) return;
@@ -18830,10 +18963,15 @@ Claims & Billing Assurance Desk
                     if (p === 'SEMIPRIVATE') out.push('SEMI PRIVATE');
                     if (p === 'SPL SEMI PRIVATE' || p === 'SPL SEMIPRIVATE') out.push('SPECIAL SEMI PRIVATE');
                     if (p === 'DELUX') out.push('DELUXE');
+                    if (p === 'DELUXE') out.push('DELUX');
                     if (p === 'DELUX SINDOORI') out.push('DELUX SINDOORI BLOCK');
                     if (p === 'DAY CARE') out.push('DAYCARE');
+                    if (p === 'DAYCARE') out.push('DAY CARE');
                     if (p === 'STANDARD') out.push('STANDARD BED');
                 });
+            } else {
+                const normFull = normalizeBedKey(txt);
+                if (normFull) out.push(normFull);
             }
             return Array.from(new Set(out));
         };
@@ -18907,11 +19045,12 @@ Claims & Billing Assurance Desk
                 const bd = mappedBedDefs[bi];
                 const val = parseNumericRate(row[bd.colIdx]);
                 if (val !== null && !isNaN(val)) {
+                    const isSlashHdr = String(headerRow[bd.colIdx] || '').includes('/');
                     dynamicBedRates[bd.label] = val;
                     ratesMap[bd.upperLabel] = val;
                     if (bd.cleanLabel && bd.cleanLabel !== bd.upperLabel) ratesMap[bd.cleanLabel] = val;
-                    if (bd.origHdr && ratesMap[bd.origHdr] === undefined) ratesMap[bd.origHdr] = val;
-                    if (Array.isArray(bd.splitAliases) && bd.splitAliases.length > 1) {
+                    if (!isSlashHdr && bd.origHdr && ratesMap[bd.origHdr] === undefined) ratesMap[bd.origHdr] = val;
+                    if (Array.isArray(bd.splitAliases) && bd.splitAliases.length > 0) {
                         bd.splitAliases.forEach(al => {
                             if (ratesMap[al] === undefined) ratesMap[al] = val;
                             if (dynamicBedRates[al] === undefined) dynamicBedRates[al] = val;
@@ -18935,11 +19074,14 @@ Claims & Billing Assurance Desk
                 const cd = customBedDefs[ci];
                 const val = parseNumericRate(row[cd.colIdx]);
                 if (val !== null && !isNaN(val)) {
-                    if (cd.hdrName && dynamicBedRates[cd.hdrName] === undefined) {
-                        dynamicBedRates[cd.hdrName] = val;
+                    const isSlashCustom = String(cd.hdrName || '').includes('/');
+                    if (!isSlashCustom) {
+                        if (cd.hdrName && dynamicBedRates[cd.hdrName] === undefined) {
+                            dynamicBedRates[cd.hdrName] = val;
+                        }
+                        if (cd.normHdr) ratesMap[cd.normHdr] = val;
                     }
-                    if (cd.normHdr) ratesMap[cd.normHdr] = val;
-                    if (Array.isArray(cd.splitAliases) && cd.splitAliases.length > 1) {
+                    if (Array.isArray(cd.splitAliases) && cd.splitAliases.length > 0) {
                         cd.splitAliases.forEach(al => {
                             if (ratesMap[al] === undefined) ratesMap[al] = val;
                             if (dynamicBedRates[al] === undefined) dynamicBedRates[al] = val;
