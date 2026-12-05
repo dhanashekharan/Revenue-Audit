@@ -4478,6 +4478,19 @@
                 _slabs: sortedSlabs
             };
         }
+        // Detect legacy pre-v2.6.9 saved SOCs where multi-row slot codes exist (e.g. 48+ rows of A2103 or 91+ rows of A2071) but FROM_UNIT/TO_UNIT were stripped before v2.6.9
+        if (Object.keys(slabsByKey).length === 0 && records.length > 50) {
+            const dupCounts = {};
+            for (let i = 0; i < records.length; i++) {
+                const c = String(records[i]?.id || records[i]?.code || '').trim().toUpperCase();
+                if (c) dupCounts[c] = (dupCounts[c] || 0) + 1;
+            }
+            const staleSlotCodes = Object.keys(dupCounts).filter(c => dupCounts[c] >= 10);
+            if (staleSlotCodes.length > 0) {
+                mapObj.__staleSlotWarningCodes = staleSlotCodes.slice(0, 6);
+                console.warn('[SOC Slot Warning] Detected multi-row codes without FROM_UNIT/TO_UNIT bounds (saved before v2.6.9):', mapObj.__staleSlotWarningCodes);
+            }
+        }
         // Add numeric tail fallbacks only when they don't overwrite an exact code in the same SOC
         for (const k in secondaryNumMap) {
             if (!mapObj[k]) {
@@ -7317,6 +7330,18 @@
 
         // Refresh Service Type Name dropdown & override list with any types present in the uploaded bill(s)
         if (typeof refreshOverrideServiceTypes === 'function') refreshOverrideServiceTypes();
+
+        // Warn immediately if the selected deployed SOC is a stale pre-v2.6.9 copy missing FROM_UNIT/TO_UNIT slot bounds
+        try {
+            const selValWarn = document.getElementById('audit-source-select')?.value || '';
+            const selBuWarn = auditBuSelect?.value || '';
+            const checkMapWarn = selValWarn.startsWith('deployed_')
+                ? window.MAP_DEPLOYED_BY_ID?.[selValWarn.replace('deployed_', '')]
+                : (selValWarn === 'custom_ingested' ? window.mapCustomIngested : window.MAP_DEPLOYED_BY_UNIT?.[selBuWarn]);
+            if (checkMapWarn && Array.isArray(checkMapWarn.__staleSlotWarningCodes) && checkMapWarn.__staleSlotWarningCodes.length > 0 && typeof showToast === 'function') {
+                showToast(`⚠️ This saved SOC was deployed before v2.6.9 and is missing FROM_UNIT/TO_UNIT slot bounds for ${checkMapWarn.__staleSlotWarningCodes.join(', ')}. Please DELETE this old deployment and re-upload the SOC Excel on v2.6.10 so minute/hour slots work!`, 'warning');
+            }
+        } catch(e) {}
 
         // Process all raw billing rows
         if (auditedRows.length === 0) {
