@@ -1,4 +1,4 @@
-const CACHE_NAME = "apollo-ra-cache-v70";
+const CACHE_NAME = "apollo-ra-cache-v71";
 const ASSETS_TO_CACHE = [
   "./",
   "./index.html",

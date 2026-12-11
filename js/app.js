@@ -166,6 +166,28 @@
         return null;
     }
 
+    // For multi-year agreements like "2025-27" (covering FY 2025-26 AND FY 2026-27), return the highest covered FY start year (2026) so Cash SOC 2026 is eligible in fallback!
+    function extractTariffFYMaxStartYear(nameOrFile, version, effectiveDate, explicitFY) {
+        const parseSpanMax = (str) => {
+            if (!str) return null;
+            const s = String(str).trim();
+            if (!s || s.toLowerCase() === 'auto') return null;
+            let m = s.match(/(?:FY\s*)?(20\d{2})\s*[-_/]\s*(\d{2,4})/i);
+            if (m) {
+                const startY = parseInt(m[1], 10);
+                let endY = parseInt(m[2], 10);
+                if (endY < 100) endY = Math.floor(startY / 100) * 100 + endY;
+                if (endY > startY + 1 && endY <= startY + 5) return endY - 1;
+                return startY;
+            }
+            return null;
+        };
+        const baseFY = extractTariffFYStartYear(nameOrFile, version, effectiveDate, explicitFY);
+        const spanMax = parseSpanMax(nameOrFile) || parseSpanMax(explicitFY) || parseSpanMax(version);
+        if (spanMax && baseFY) return Math.max(baseFY, spanMax);
+        return spanMax || baseFY;
+    }
+
     function formatFYLabel(startYear) {
         if (!startYear || isNaN(startYear)) return 'Master';
         const y = parseInt(startYear, 10);
@@ -184,8 +206,8 @@
             if (lv.startsWith('TARIFF_')) return 'standard_soc';
         }
         const s = String(nameOrFile || '').toLowerCase();
-        if (/\bpackage\b|\bpackages\b|\bpkg\b/.test(s)) return 'package';
-        if (/\bcash\b/.test(s)) return 'cash_soc';
+        if (/(?:^|[\s_\-\/])(package|packages|pkg)(?:$|[\s_\-\/\.])/.test(s)) return 'package';
+        if (/(?:^|[\s_\-\/])cash(?:$|[\s_\-\/\.])/.test(s)) return 'cash_soc';
         if (/(gipsa|niva|bupa|star\s*health|hdfc|ergo|icici|bajaj|medi\s*assist|mediassist|fhpl|vidal|paramount|heritage|raksha|md\s*india|mdindia|care\s*health|aditya\s*birla|sbi\s*general|tata\s*aig|reliance|chola|future\s*generali|iffco|go\s*digit|acko|cghs|echs|esic|iocl|oil\s*india|ongc|ntpc|bhel|sail|railway|\btpa\b|agreed|\bmou\b|corporate|insurance|\bppn\b)/.test(s)) {
             return 'payer_tpa';
         }
@@ -291,10 +313,25 @@
             }
         }
 
-        // Filter to FY <= startFY so auditing an older year (e.g. 2024-25) never pulls a newer inflated 2026-27 rate!
+        // Prefer FY <= startFY so auditing an older year (e.g. 2024-25) doesn't pull a newer inflated rate when an older Cash SOC exists.
+        // However, if the hospital unit has NO Cash/Standard SOC with FY <= startFY (e.g. only Cash SOC 2026 uploaded alongside a 2025-27 payer SOC),
+        // fall back to the hospital's closest available Cash/Standard SOC rather than dropping 400+ items into "Not Found in Master"!
         let filtered = startFY
             ? candidates.filter(c => !c.fy || c.fy <= startFY)
             : candidates;
+
+        if (filtered.length === 0 && candidates.length > 0) {
+            filtered = candidates.slice().sort((a, b) => {
+                const distA = Math.abs((a.fy || startFY) - startFY);
+                const distB = Math.abs((b.fy || startFY) - startFY);
+                if (distA !== distB) return distA - distB;
+                const typeRankA = a.tariffType === 'cash_soc' ? 0 : 1;
+                const typeRankB = b.tariffType === 'cash_soc' ? 0 : 1;
+                if (typeRankA !== typeRankB) return typeRankA - typeRankB;
+                return (a.subPriority || 0) - (b.subPriority || 0);
+            });
+            return filtered;
+        }
 
         // Sort strictly: FY descending -> Cash SOC before Standard SOC -> subPriority ascending
         filtered.sort((a, b) => {
@@ -8242,14 +8279,14 @@
 
                         let activeAuditFY = null;
                         if (activeDepObjForFb) {
-                            activeAuditFY = extractTariffFYStartYear(
+                            activeAuditFY = extractTariffFYMaxStartYear(
                                 (activeDepObjForFb.soc_name || '') + ' ' + (activeDepObjForFb.file_name || ''),
                                 activeDepObjForFb.version,
                                 activeDepObjForFb.effective_date || activeDepObjForFb.deployed_at,
                                 activeDepObjForFb.financial_year
                             );
                         } else if (activeSourceVal === "custom_ingested") {
-                            activeAuditFY = extractTariffFYStartYear(
+                            activeAuditFY = extractTariffFYMaxStartYear(
                                 (window.ACTIVE_CUSTOM_INGESTED_TARGET || '') + ' ' + (window.ACTIVE_CUSTOM_INGESTED_NAME || ''),
                                 window.ACTIVE_CUSTOM_INGESTED_VERSION,
                                 null,
