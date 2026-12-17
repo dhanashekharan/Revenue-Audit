@@ -82,12 +82,23 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     {
       "key": "bed_daycare",
       "label": "DAYCARE",
-      "code": "ONCO DAYCARE",
-      "canonicalField": "opd_rate",
+      "code": "DAYCARE",
+      "canonicalField": null,
       "isIcu": false,
       "aliases": [
         "DAYCARE",
-        "ONCO DAYCARE"
+        "DAY CARE"
+      ]
+    },
+    {
+      "key": "bed_onco_daycare",
+      "label": "ONCO DAYCARE",
+      "code": "ONCO DAYCARE",
+      "canonicalField": null,
+      "isIcu": false,
+      "aliases": [
+        "ONCO DAYCARE",
+        "ONCO DAY CARE"
       ]
     },
     {

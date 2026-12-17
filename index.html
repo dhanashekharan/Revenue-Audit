@@ -1081,6 +1081,85 @@
             </div>
         </div>
 
+        <!-- UNIT BILLING RELATIONSHIP RULES (OT / CATHLAB % & BED -> OT MAPPING) — ALWAYS ACCESSIBLE BEFORE & DURING SOC UPLOAD -->
+        <div class="controls-card" style="background-color: var(--bg-card); padding: 0.9rem 1.25rem; border-left: 4px solid #6366f1;" id="soc-unit-rules-card">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+                <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                    <h4 style="font-size: 0.92rem; font-weight: 800; color: var(--text-main); margin: 0;">🔗 Unit Billing Relationship Rules (OT / Cathlab % &amp; Bed → OT Mapping)</h4>
+                    <span id="soc-rules-unit-badge" style="font-size: 0.68rem; font-weight: 700; color: #818cf8; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 999px; padding: 0.12rem 0.55rem;">Unit Rules</span>
+                    <span id="soc-rules-active-badge" style="display: none; font-size: 0.68rem; font-weight: 700; color: #10b981; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 999px; padding: 0.12rem 0.55rem;">0 Active Rules</span>
+                </div>
+                <button type="button" id="btn-toggle-soc-unit-rules" onclick="window.toggleSOCUnitRulesPanel()" class="export-btn" style="padding: 0.28rem 0.7rem; font-size: 0.74rem; font-weight: 700; background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.38); border-radius: 6px; cursor: pointer;">
+                    ▸ Configure Unit Rules
+                </button>
+            </div>
+            <p style="font-size: 0.75rem; color: var(--text-muted); margin: 0.3rem 0 0 0;">
+                Define unit-specific linked billing rules right while uploading SOC (e.g., <strong>Navi Mumbai:</strong> OT = 125% of Invasive Procedures, Cathlab = 127% of Cath Lab Procedures; <strong>BG Road:</strong> OT = 120% of Pre-Discount Surgeon Fee &amp; Bed → OT Relationship Table). Saved per unit &amp; embedded into exported SOC JSON.
+            </p>
+            <div id="soc-unit-rules-panel-body" style="display: none; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px dashed var(--border); flex-direction: column; gap: 0.85rem;">
+                <!-- Section A: Percentage-Based Relationship Rules -->
+                <div style="display: flex; flex-direction: column; gap: 0.45rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.4rem;">
+                        <span style="font-size: 0.75rem; font-weight: 800; color: var(--text-main);">1. Linked Percentage Rules (OT / Cathlab / Surgeon / Any Derived Charge)</span>
+                        <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+                            <button type="button" onclick="window.addSOCPctRuleRow()" class="export-btn" style="padding: 0.25rem 0.6rem; font-size: 0.72rem; font-weight: 700; background: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 6px; cursor: pointer;">+ Add Custom % Rule</button>
+                            <button type="button" onclick="window.resetSOCUnitBillingRules()" class="export-btn" style="padding: 0.25rem 0.6rem; font-size: 0.72rem; font-weight: 700; background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); border-radius: 6px; cursor: pointer;">↺ Reset Unit Defaults</button>
+                            <button type="button" onclick="window.saveSOCUnitBillingRulesFromUI()" class="export-btn" style="padding: 0.28rem 0.85rem; font-size: 0.74rem; font-weight: 800; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff; border: none; border-radius: 6px; cursor: pointer;">💾 Save Unit Rules</button>
+                        </div>
+                    </div>
+                    <!-- 1-Click Quick Templates for Any Unit While Creating SOC JSON -->
+                    <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; font-size: 0.69rem;">
+                        <span style="color: var(--text-muted); font-weight: 700;">Quick Templates:</span>
+                        <button type="button" onclick="window.addSOCPctRulePreset('ot_invasive')" style="padding: 0.16rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: rgba(245, 158, 11, 0.12); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 999px; cursor: pointer;">+ OT = 125% Invasive Proc</button>
+                        <button type="button" onclick="window.addSOCPctRulePreset('cathlab_proc')" style="padding: 0.16rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: rgba(245, 158, 11, 0.12); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 999px; cursor: pointer;">+ Cathlab = 127% Cath Proc (Same ID)</button>
+                        <button type="button" onclick="window.addSOCPctRulePreset('ot_surgeon')" style="padding: 0.16rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 999px; cursor: pointer;">+ OT = 120% Surgeon Fee (Pre-Disc)</button>
+                        <button type="button" onclick="window.addSOCPctRulePreset('anesthesia_surgeon')" style="padding: 0.16rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 999px; cursor: pointer;">+ Anesthesia = 35% Surgeon Fee</button>
+                        <button type="button" onclick="window.addSOCPctRulePreset('asst_surgeon')" style="padding: 0.16rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 999px; cursor: pointer;">+ Asst Surgeon = 25% Surgeon Fee</button>
+                    </div>
+                    <div style="overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-page);">
+                        <table style="width: 100%; border-collapse: collapse; font-size: 0.73rem;">
+                            <thead>
+                                <tr style="background: var(--bg-hover); text-align: left; color: var(--text-muted);">
+                                    <th style="padding: 0.42rem 0.5rem;">On</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Target ServiceTypeName</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Base ServiceTypeName</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Base Name / Code (Optional)</th>
+                                    <th style="padding: 0.42rem 0.5rem;">%</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Base Amount</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Pairing Scope</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="soc-pct-rules-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Section B: Bed -> OT / Linked Charge Relationship Table (BG Road & Other Units) -->
+                <div style="display: flex; flex-direction: column; gap: 0.45rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.4rem;">
+                        <span style="font-size: 0.75rem; font-weight: 800; color: var(--text-main);">2. Bed → OT / Linked Charge Relationship Table (BG Road &amp; Bed-Driven Units)</span>
+                        <button type="button" onclick="window.addSOCBedOTMapRow()" class="export-btn" style="padding: 0.25rem 0.6rem; font-size: 0.72rem; font-weight: 700; background: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 6px; cursor: pointer;">+ Add Bed → OT Link</button>
+                    </div>
+                    <div style="overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-page);">
+                        <table style="width: 100%; border-collapse: collapse; font-size: 0.73rem;">
+                            <thead>
+                                <tr style="background: var(--bg-hover); text-align: left; color: var(--text-muted);">
+                                    <th style="padding: 0.42rem 0.5rem;">On</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Patient / Billed Bed Category</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Target ServiceTypeName</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Mapped SOC Bed / OT Tier</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Optional % Override</th>
+                                    <th style="padding: 0.42rem 0.5rem;">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="soc-bed-ot-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- RESULTS CONTAINER -->
         <div id="ingester-results-container" style="display: none; flex-direction: column; gap: 1.25rem;">
             
@@ -1165,6 +1244,112 @@
                     </div>
                     <div id="soc-bed-category-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.65rem; max-height: 300px; overflow-y: auto; padding: 0.65rem; background: var(--bg-page); border-radius: 8px; border: 1px solid var(--border);">
                         <!-- Dynamic bed category cards rendered here -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- OPTIONAL: BASE-RATE BED SURCHARGE GENERATOR (%) -->
+            <div class="controls-card" style="background-color: var(--bg-card); padding: 0.9rem 1.25rem; border-left: 4px solid #f59e0b;" id="soc-surcharge-card">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+                    <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                        <h4 style="font-size: 0.92rem; font-weight: 800; color: var(--text-main); margin: 0;">⚡ Base-Rate Bed Surcharge Generator (%)</h4>
+                        <span style="font-size: 0.68rem; font-weight: 700; color: #f59e0b; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 999px; padding: 0.12rem 0.55rem;">Optional · Use for Base-Rate SOCs</span>
+                        <span id="soc-surcharge-applied-badge" style="display: none; font-size: 0.68rem; font-weight: 700; color: #10b981; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 999px; padding: 0.12rem 0.55rem;">✓ Surcharges Applied</span>
+                    </div>
+                    <button type="button" id="btn-toggle-soc-surcharge" onclick="window.toggleSOCSurchargePanel()" class="export-btn" style="padding: 0.28rem 0.7rem; font-size: 0.74rem; font-weight: 700; background: rgba(245, 158, 11, 0.12); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.38); border-radius: 6px; cursor: pointer;">
+                        ▸ Configure Surcharges
+                    </button>
+                </div>
+                <p style="font-size: 0.75rem; color: var(--text-muted); margin: 0.3rem 0 0 0;">
+                    Have a full bed-wise SOC Excel? Leave this collapsed and upload normally. Have only a <strong>Base Rate</strong> (e.g. ₹1,000) and want auto-calculated ward rates (e.g. ICU +25% = ₹1,250, Deluxe +20% = ₹1,200)? Expand and apply below.
+                </p>
+                <div id="soc-surcharge-panel-body" style="display: none; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px dashed var(--border); flex-direction: column; gap: 0.75rem;">
+                    <!-- Configuration Bar -->
+                    <div style="display: grid; grid-template-columns: 1.2fr 0.9fr 1.2fr 1.3fr; gap: 0.7rem; align-items: end;">
+                        <div class="input-group" style="padding: 0; margin: 0;">
+                            <label for="soc-surcharge-mode" style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Apply Mode</label>
+                            <select id="soc-surcharge-mode" class="form-control" style="font-size: 0.78rem; padding: 0.38rem 0.55rem;">
+                                <option value="fill_missing" selected>Fill Blank Ward Rates Only (Keep Excel Rates)</option>
+                                <option value="overwrite">Recalculate All Wards from Base Rate</option>
+                            </select>
+                        </div>
+                        <div class="input-group" style="padding: 0; margin: 0;">
+                            <label for="soc-surcharge-rounding" style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Rate Rounding</label>
+                            <select id="soc-surcharge-rounding" onchange="window.updateSOCSurchargeLiveExample()" class="form-control" style="font-size: 0.78rem; padding: 0.38rem 0.55rem;">
+                                <option value="exact">Exact (2 Decimals)</option>
+                                <option value="1" selected>Nearest ₹1</option>
+                                <option value="5">Nearest ₹5</option>
+                                <option value="10">Nearest ₹10</option>
+                                <option value="50">Nearest ₹50</option>
+                                <option value="100">Nearest ₹100</option>
+                            </select>
+                        </div>
+                        <div class="input-group" style="padding: 0; margin: 0;">
+                            <label for="soc-surcharge-scope-mode" style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Target Scope (Apply To)</label>
+                            <select id="soc-surcharge-scope-mode" onchange="window.onSOCSurchargeScopeChanged()" class="form-control" style="font-size: 0.78rem; padding: 0.38rem 0.55rem;">
+                                <option value="all" selected>All Depts &amp; Service Types</option>
+                                <option value="include_departments">Only Selected Departments</option>
+                                <option value="include_categories">Only Selected Service Types</option>
+                                <option value="include_both">Only Selected Depts / Service Types</option>
+                            </select>
+                        </div>
+                        <div class="input-group" style="padding: 0; margin: 0;">
+                            <label for="soc-surcharge-skip-depts" style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Skip Flat-Rate Depts / Types</label>
+                            <input type="text" id="soc-surcharge-skip-depts" class="form-control" value="FIXED CHARGES, REGISTRATION" placeholder="e.g. FIXED CHARGES, REGISTRATION" style="font-size: 0.78rem; padding: 0.38rem 0.55rem;">
+                        </div>
+                    </div>
+
+                    <!-- Dynamic Department / Service Type Target Selector (shown when Target Scope != 'all') -->
+                    <div id="soc-surcharge-target-picker-wrap" style="display: none; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; background: rgba(99, 102, 241, 0.06); border: 1px solid rgba(99, 102, 241, 0.28); border-radius: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.45rem;">
+                            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                                <span style="font-size: 0.73rem; font-weight: 800; color: #818cf8;">🎯 Select Target Departments / Service Types</span>
+                                <span id="soc-surcharge-target-selected-count" style="font-size: 0.68rem; font-weight: 700; color: var(--text-muted);">(0 selected · Multi-pass supported: apply different % per dept!)</span>
+                            </div>
+                            <div style="display: flex; gap: 0.35rem; align-items: center;">
+                                <input type="text" id="soc-surcharge-target-search" oninput="window.filterSOCSurchargeTargets()" placeholder="Filter depts / service types..." class="form-control" style="font-size: 0.72rem; padding: 0.22rem 0.5rem; width: 200px;">
+                                <button type="button" onclick="window.toggleAllSOCSurchargeTargets(true)" class="export-btn" style="padding: 0.22rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: var(--bg-hover); color: var(--text-main); border: 1px solid var(--border); border-radius: 5px; cursor: pointer;">Select All</button>
+                                <button type="button" onclick="window.toggleAllSOCSurchargeTargets(false)" class="export-btn" style="padding: 0.22rem 0.5rem; font-size: 0.68rem; font-weight: 700; background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); border-radius: 5px; cursor: pointer;">Clear</button>
+                            </div>
+                        </div>
+                        <div id="soc-surcharge-target-pills" style="display: flex; flex-wrap: wrap; gap: 0.35rem; max-height: 135px; overflow-y: auto; padding: 0.25rem 0;">
+                            <!-- Populated dynamically from uploaded SOC's distinct Departments & Service Types -->
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 0.5rem;">
+                            <label for="soc-surcharge-include-custom" style="font-size: 0.69rem; font-weight: 700; color: var(--text-muted); white-space: nowrap;">Or keyword match (comma-separated):</label>
+                            <input type="text" id="soc-surcharge-include-custom" class="form-control" placeholder="e.g. LABORATORY, RADIOLOGY, NON INVASIVE PROCEDURE" style="font-size: 0.73rem; padding: 0.25rem 0.5rem; flex: 1;">
+                        </div>
+                    </div>
+
+                    <!-- Applied Multi-Pass Summary Strip (visible after applying 1+ surcharge passes) -->
+                    <div id="soc-surcharge-passes-summary" style="display: none; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.45rem 0.65rem; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 7px; font-size: 0.72rem; color: var(--text-main);">
+                    </div>
+
+                    <!-- Search & Quick Actions -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+                        <input type="text" id="soc-surcharge-bed-search" oninput="window.filterSOCSurchargeGrid()" placeholder="Filter bed categories (e.g. ICU, Deluxe, Single, Suite)..." class="form-control" style="font-size: 0.76rem; padding: 0.32rem 0.6rem; max-width: 340px;">
+                        <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
+                            <button type="button" onclick="window.saveSOCSurchargePreset()" class="export-btn" style="padding: 0.34rem 0.7rem; font-size: 0.74rem; font-weight: 700; background: rgba(99, 102, 241, 0.14); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 6px; cursor: pointer;" title="Save this unit's surcharge % table for future uploads">
+                                💾 Save Unit Preset
+                            </button>
+                            <button type="button" onclick="window.clearSOCSurchargeInputs()" class="export-btn" style="padding: 0.34rem 0.7rem; font-size: 0.74rem; font-weight: 700; background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); border-radius: 6px; cursor: pointer;">
+                                🧹 Clear %
+                            </button>
+                            <button type="button" id="btn-undo-soc-surcharge" onclick="window.undoSOCBaseRateSurcharges()" class="export-btn" style="display: none; padding: 0.34rem 0.7rem; font-size: 0.74rem; font-weight: 700; background: rgba(239, 68, 68, 0.12); color: var(--danger); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 6px; cursor: pointer;">
+                                ↩️ Undo Surcharges
+                            </button>
+                            <button type="button" id="btn-apply-soc-surcharge" onclick="window.applySOCBaseRateSurcharges()" class="export-btn" style="padding: 0.38rem 0.95rem; font-size: 0.78rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b, #d97706); color: #fff; border: none; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3);">
+                                ⚡ Apply Surcharges &amp; Generate Ward Rates
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Dynamic Bed Surcharge % Grid -->
+                    <div id="soc-surcharge-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 0.5rem; max-height: 240px; overflow-y: auto; padding: 0.6rem; background: var(--bg-page); border-radius: 8px; border: 1px solid var(--border);">
+                        <!-- Populated dynamically by renderSOCSurchargeGrid() -->
+                    </div>
+                    <div id="soc-surcharge-live-example" style="font-size: 0.72rem; color: var(--text-muted);">
+                        Tip: Leave a bed's % blank to skip generating that bed; enter <strong>0</strong> to copy Base Rate as-is; enter <strong>25</strong> for +25% (₹1,000 → ₹1,250); negative values like <strong>-10</strong> apply a 10% reduction.
                     </div>
                 </div>
             </div>
@@ -1481,6 +1666,7 @@
                             <option value="hyd_jubilee">Apollo Health City - Jubilee Hills, Hyderabad</option>
                             <option value="delhi_indraprastha">Indraprastha Apollo Hospitals - New Delhi</option>
                             <option value="blr_bannerghatta">Apollo Hospitals - Bannerghatta Road, Bangalore</option>
+                            <option value="navi_mumbai">Apollo Hospitals - Navi Mumbai</option>
                             <option value="bhubaneswar">Apollo Hospitals - Bhubaneswar</option>
                         </select>
                     </div>
@@ -1778,6 +1964,7 @@
                             <option value="hyd_jubilee">Apollo Health City - Jubilee Hills, Hyderabad</option>
                             <option value="delhi_indraprastha">Indraprastha Apollo Hospitals - New Delhi</option>
                             <option value="blr_bannerghatta">Apollo Hospitals - Bannerghatta Road, Bangalore</option>
+                            <option value="navi_mumbai">Apollo Hospitals - Navi Mumbai</option>
                             <option value="bhubaneswar">Apollo Hospitals - Bhubaneswar</option>
                         </select>
                     </div>
@@ -1806,6 +1993,20 @@
                 </div>
 
 
+            </div>
+
+            <!-- Active Unit Billing Rules & Strict Audit Policy Bar -->
+            <div id="audit-unit-rules-banner" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.55rem 0.9rem; border: 1px solid rgba(99, 102, 241, 0.28); border-radius: 10px; background: rgba(99, 102, 241, 0.05); font-size: 0.74rem;">
+                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;" id="audit-unit-rules-chips">
+                    <span style="font-weight: 800; color: #818cf8;">🛡️ Strict Audit Policy:</span>
+                    <span style="padding: 0.12rem 0.45rem; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #10b981; font-weight: 700; font-size: 0.68rem;">Strict Bed Match</span>
+                    <span style="padding: 0.12rem 0.45rem; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #10b981; font-weight: 700; font-size: 0.68rem;">Strict ServiceName Match</span>
+                    <span style="padding: 0.12rem 0.45rem; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #10b981; font-weight: 700; font-size: 0.68rem;">Type-Only Inside Package</span>
+                    <span id="audit-unit-rules-summary" style="color: var(--text-muted); font-weight: 600;"></span>
+                </div>
+                <button type="button" onclick="window.openUnitRulesFromAudit()" class="export-btn" style="padding: 0.22rem 0.6rem; font-size: 0.7rem; font-weight: 700; background: rgba(99, 102, 241, 0.12); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 6px; cursor: pointer;">
+                    🔗 View / Edit Unit Rules
+                </button>
             </div>
 
             <!-- Room-wise Tariff Mapping Grid (hidden by default) -->
@@ -1848,9 +2049,9 @@
                                 <input type="checkbox" id="chk-exclude-pharmacy" checked>
                                 Exclude Pharmacy
                             </label>
-                            <label class="checkbox-container">
+                            <label class="checkbox-container" title="Strict: Excludes ONLY when the bill 'Type' column equals 'Inside Package' (never matches ServiceName or ServiceTypeName)">
                                 <input type="checkbox" id="chk-exclude-package" checked>
-                                Exclude "Inside Package"
+                                Exclude "Inside Package" <span style="font-size: 0.6rem; font-weight: 700; color: #10b981; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.32); border-radius: 4px; padding: 0 4px; margin-left: 2px;">Type col only</span>
                             </label>
                             <label class="checkbox-container">
                                 <input type="checkbox" id="chk-exclude-consumables" checked>
@@ -1882,22 +2083,26 @@
                     <!-- Category-wise MOU Discounts -->
                     <div style="padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 12px; background-color: var(--bg-page); display: flex; flex-direction: column; gap: 0.5rem; flex: 1; justify-content: center;">
                         <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Category-wise MOU Discounts (%)</div>
-                        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; margin-top: 0.25rem;">
+                        <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.45rem; margin-top: 0.25rem;">
                             <div class="input-group" style="padding: 0;">
-                                <label for="disc-room" style="font-size: 0.62rem;">Room Rent</label>
-                                <input type="number" id="disc-room" class="form-control" style="padding: 0.35rem 0.5rem; font-size: 0.78rem;" value="0" min="0" max="100">
+                                <label for="disc-room" style="font-size: 0.6rem;">Room Rent</label>
+                                <input type="number" id="disc-room" class="form-control" style="padding: 0.35rem 0.45rem; font-size: 0.78rem;" value="0" min="0" max="100">
+                            </div>
+                            <div class="input-group" style="padding: 0;" title="In-House Investigations only — does NOT apply to Outsourced Investigations">
+                                <label for="disc-investigations" style="font-size: 0.6rem;">Investigations</label>
+                                <input type="number" id="disc-investigations" class="form-control" style="padding: 0.35rem 0.45rem; font-size: 0.78rem;" value="0" min="0" max="100">
+                            </div>
+                            <div class="input-group" style="padding: 0;" title="Separate Outsourced Investigation discount % (default 0% — isolated from In-House Investigations)">
+                                <label for="disc-outsourced-inv" style="font-size: 0.6rem;">Outsourced Inv.</label>
+                                <input type="number" id="disc-outsourced-inv" class="form-control" style="padding: 0.35rem 0.45rem; font-size: 0.78rem;" value="0" min="0" max="100">
                             </div>
                             <div class="input-group" style="padding: 0;">
-                                <label for="disc-investigations" style="font-size: 0.62rem;">Investigations</label>
-                                <input type="number" id="disc-investigations" class="form-control" style="padding: 0.35rem 0.5rem; font-size: 0.78rem;" value="0" min="0" max="100">
+                                <label for="disc-consultations" style="font-size: 0.6rem;">Consultations</label>
+                                <input type="number" id="disc-consultations" class="form-control" style="padding: 0.35rem 0.45rem; font-size: 0.78rem;" value="0" min="0" max="100">
                             </div>
                             <div class="input-group" style="padding: 0;">
-                                <label for="disc-consultations" style="font-size: 0.62rem;">Consultations</label>
-                                <input type="number" id="disc-consultations" class="form-control" style="padding: 0.35rem 0.5rem; font-size: 0.78rem;" value="0" min="0" max="100">
-                            </div>
-                            <div class="input-group" style="padding: 0;">
-                                <label for="disc-procedures" style="font-size: 0.62rem;">Procedures</label>
-                                <input type="number" id="disc-procedures" class="form-control" style="padding: 0.35rem 0.5rem; font-size: 0.78rem;" value="0" min="0" max="100">
+                                <label for="disc-procedures" style="font-size: 0.6rem;">Procedures</label>
+                                <input type="number" id="disc-procedures" class="form-control" style="padding: 0.35rem 0.45rem; font-size: 0.78rem;" value="0" min="0" max="100">
                             </div>
                         </div>
                     </div>
@@ -2194,11 +2399,17 @@
                                     <td style="padding: 0.6rem 1rem; text-align: right; font-weight: 700; color: var(--danger);" id="sum-excess-val">₹0</td>
                                     <td style="padding: 0.6rem 1rem; color: var(--danger); font-size: 0.75rem; font-weight: 700;">Damage Reputation & Disallowed by Payer</td>
                                 </tr>
-                                <tr style="border-bottom: 2px solid var(--border);">
+                                <tr style="border-bottom: 1px solid var(--border);">
                                     <td style="padding: 0.6rem 1rem; font-weight: 600; padding-left: 1.5rem;">Service name not found in SOC</td>
                                     <td style="padding: 0.6rem 1rem; text-align: center;" id="sum-notfound-nos">0</td>
                                     <td style="padding: 0.6rem 1rem; text-align: right; font-weight: 700; color: #d946ef;" id="sum-notfound-val">₹0</td>
-                                    <td style="padding: 0.6rem 1rem; color: #d946ef; font-size: 0.75rem; font-weight: 700;">Items not in master rate templates</td>
+                                    <td style="padding: 0.6rem 1rem; color: #d946ef; font-size: 0.75rem; font-weight: 700;">Items not matching exact Service Name / SOC master</td>
+                                </tr>
+                                <tr style="border-bottom: 2px solid var(--border);">
+                                    <td style="padding: 0.6rem 1rem; font-weight: 600; padding-left: 1.5rem;">Bed Category not found in SOC</td>
+                                    <td style="padding: 0.6rem 1rem; text-align: center;" id="sum-bednotfound-nos">0</td>
+                                    <td style="padding: 0.6rem 1rem; text-align: right; font-weight: 700; color: #ea580c;" id="sum-bednotfound-val">₹0</td>
+                                    <td style="padding: 0.6rem 1rem; color: #ea580c; font-size: 0.75rem; font-weight: 700;">Service matched in SOC; billed bed/ward category unmapped (strict match)</td>
                                 </tr>
                                 <tr style="background-color: var(--bg-hover); font-weight: 800;">
                                     <td colspan="4" style="padding: 0.4rem 1rem; font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Exceptions (Ignored / Non-audited items)</td>
@@ -2213,7 +2424,7 @@
                                     <td style="padding: 0.6rem 1rem; font-weight: 600; padding-left: 1.5rem; color: var(--text-muted);">Package</td>
                                     <td style="padding: 0.6rem 1rem; text-align: center; color: var(--text-muted);" id="sum-package-nos">0</td>
                                     <td style="padding: 0.6rem 1rem; text-align: right; color: var(--text-muted);" id="sum-package-val">₹0</td>
-                                    <td style="padding: 0.6rem 1rem; color: var(--text-muted); font-size: 0.75rem;">Bundled package and surgery rates</td>
+                                    <td style="padding: 0.6rem 1rem; color: var(--text-muted); font-size: 0.75rem;">Excluded strictly via bill 'Type' column = Inside Package</td>
                                 </tr>
                                 <tr style="border-bottom: 1px solid var(--border);">
                                     <td style="padding: 0.6rem 1rem; font-weight: 600; padding-left: 1.5rem; color: var(--text-muted);">Consumables</td>
@@ -2296,6 +2507,7 @@
                         <option value="overcharged">Excess Billed</option>
                         <option value="undercharged">Shortly Billed</option>
                         <option value="notfound">Not in Master</option>
+                        <option value="bed_notfound">Bed Not in SOC</option>
                         <option value="ignored">Ignored Exceptions</option>
                         <option value="errors">Validation Errors</option>
                     </select>
@@ -2350,7 +2562,12 @@
                 <div class="filter-brick brick-notfound" onclick="window.selectAuditBrickFilter('notfound')">
                     <span class="filter-brick-label">Not in Master</span>
                     <span class="filter-brick-value" id="brick-val-notfound">0</span>
-                    <span class="filter-brick-subtitle">Missing in master</span>
+                    <span class="filter-brick-subtitle">Service / Name missing in SOC</span>
+                </div>
+                <div class="filter-brick brick-bednotfound" onclick="window.selectAuditBrickFilter('bed_notfound')">
+                    <span class="filter-brick-label">Bed Not in SOC</span>
+                    <span class="filter-brick-value" id="brick-val-bednotfound">0</span>
+                    <span class="filter-brick-subtitle">Unmapped bed category</span>
                 </div>
                 <div class="filter-brick brick-ignored" onclick="window.selectAuditBrickFilter('ignored')">
                     <span class="filter-brick-label">Ignored</span>

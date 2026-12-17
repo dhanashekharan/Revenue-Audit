@@ -1985,6 +1985,7 @@
                 'overcharged': 'brick-overcharged',
                 'undercharged': 'brick-undercharged',
                 'notfound': 'brick-notfound',
+                'bed_notfound': 'brick-bednotfound',
                 'ignored': 'brick-ignored',
                 'errors': 'brick-errors'
             };
@@ -3458,6 +3459,9 @@
             if (typeof window.loadUnitCustomDiscounts === 'function') {
                 window.loadUnitCustomDiscounts();
             }
+            if (typeof window.updateAuditUnitRulesBanner === 'function') {
+                window.updateAuditUnitRulesBanner(auditBuSelect.value);
+            }
         });
 
         if (auditTypeSelect) {
@@ -4360,9 +4364,58 @@
         return "AC CABIN TO SUPER DELUXE AND CRITICAL CARE";
     }
 
-    // Normalize any bed/room label for deterministic matching
+    // Normalize any bed/room label for deterministic matching (formatting only: case, spaces, punctuation)
     function normalizeBedKey(str) {
-        return String(str || '').toUpperCase().replace(/[_\-\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        return String(str || '').replace(/\u00A0/g, ' ').toUpperCase().replace(/[_\-\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    // Strict canonical ServiceName normalization (case + whitespace collapse ONLY — preserves every clinical word/token)
+    function normalizeStrictName(str) {
+        return String(str || '').replace(/\u00A0/g, ' ').trim().replace(/\s+/g, ' ').toUpperCase();
+    }
+
+    // Strict Type-column-only Inside Package check (NEVER checks ServiceName or ServiceTypeName!)
+    function isInsidePackageType(rateType) {
+        const norm = String(rateType || '').replace(/\u00A0/g, ' ').trim().replace(/[\s_\-]+/g, ' ').toUpperCase();
+        return norm === 'INSIDE PACKAGE';
+    }
+
+    function isRealSOCCategory(cat) {
+        const norm = String(cat || '').trim().toUpperCase();
+        return !!(norm && norm !== 'HOSPITAL_SERVICES' && norm !== 'GENERAL' && norm !== '0' && norm !== 'N/A' && norm !== 'NULL');
+    }
+
+    function verifyStrictServiceMatch(candidate, billServiceName, billServiceTypeName) {
+        if (!candidate) return { ok: false, reasonCode: 'NO_CANDIDATE' };
+        const billNameNorm = normalizeStrictName(billServiceName);
+        const socNameNorm = normalizeStrictName(candidate.name || '');
+        const isPureDurationLabel = !!(candidate.is_slab && /^\d+\s*(?:TO|\-)\s*\d+\s*(?:HR|HRS|HOUR|HOURS|MIN|MINS|MINUTE|MINUTES|DAY|DAYS)?$/i.test(socNameNorm));
+        if (billNameNorm && socNameNorm && !isPureDurationLabel && billNameNorm !== socNameNorm) {
+            return {
+                ok: false,
+                reasonCode: 'STRICT_NAME_MISMATCH',
+                socName: candidate.name || '',
+                socType: candidate.service_type || candidate.servicetypename || candidate.category || ''
+            };
+        }
+        const billSTNorm = (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(billServiceTypeName)
+            : String(billServiceTypeName || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const rawSocCat = candidate.service_type || candidate.servicetypename || candidate.category || '';
+        if (billSTNorm && isRealSOCCategory(rawSocCat)) {
+            const socSTNorm = (typeof normalizeServiceTypeKey === 'function')
+                ? normalizeServiceTypeKey(rawSocCat)
+                : String(rawSocCat || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+            if (socSTNorm && billSTNorm !== socSTNorm) {
+                return {
+                    ok: false,
+                    reasonCode: 'STRICT_SERVICETYPE_MISMATCH',
+                    socName: candidate.name || '',
+                    socType: rawSocCat
+                };
+            }
+        }
+        return { ok: true };
     }
 
     // Default + customizable Hospital Bed Categories registry
@@ -4382,14 +4435,22 @@
         { key: 'isolation_rate', label: 'Isolation Room / ICU', canonicalField: null, aliases: ['ISOLATION', 'ISOLATION WARD', 'ISOLATION ROOM', 'ISOLATION ICU'] }
     ];
 
-    window.getActiveBedCategoryUnitCode = function(explicitUnit) {
+    window.getActiveBedCategoryUnitCode = function(explicitUnit, preferAudit) {
         if (explicitUnit === 'global') return 'global';
-        if (explicitUnit && explicitUnit !== 'all') return explicitUnit;
-        const ingUnit = (typeof document !== 'undefined') ? document.getElementById('soc-target-unit-select')?.value : null;
-        if (ingUnit && ingUnit !== 'all') return ingUnit;
+        if (explicitUnit && explicitUnit !== 'all') {
+            return (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[explicitUnit]) ? UNIT_FOLDER_ALIASES[explicitUnit] : explicitUnit;
+        }
         const audUnit = (typeof document !== 'undefined') ? document.getElementById('audit-bu-select')?.value : null;
-        if (audUnit && audUnit !== 'all') return audUnit;
-        if (window.currentUserUnit && window.currentUserUnit !== 'all') return window.currentUserUnit;
+        const ingUnit = (typeof document !== 'undefined') ? document.getElementById('soc-target-unit-select')?.value : null;
+        const picked = preferAudit
+            ? ((audUnit && audUnit !== 'all') ? audUnit : ((ingUnit && ingUnit !== 'all') ? ingUnit : null))
+            : ((ingUnit && ingUnit !== 'all') ? ingUnit : ((audUnit && audUnit !== 'all') ? audUnit : null));
+        if (picked) {
+            return (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[picked]) ? UNIT_FOLDER_ALIASES[picked] : picked;
+        }
+        if (window.currentUserUnit && window.currentUserUnit !== 'all') {
+            return (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[window.currentUserUnit]) ? UNIT_FOLDER_ALIASES[window.currentUserUnit] : window.currentUserUnit;
+        }
         return 'chennai_greams';
     };
 
@@ -4439,26 +4500,676 @@
         badge.textContent = `🏥 Active Unit Room Types: ${uTitle} (${cats.length} categories · ${icuCount} ICU)`;
     };
 
+    // =========================================================================
+    // MEDMANTRA LOCATION ID MAP & UNIT BILLING RELATIONSHIP RULES REGISTRY
+    // =========================================================================
+    const MEDMANTRA_LOCATION_MAP = {
+        '10551': 'navi_mumbai',
+        '10601': 'bangalore_bannerghatta',
+        '10106': 'chittoor',
+        '10101': 'chennai_greams',
+        '10301': 'hyderabad_jubilee',
+        '10401': 'kolkata',
+        '10201': 'delhi_indraprastha'
+    };
+
+    function canonicalizeUnitCode(unitCode, locationId) {
+        const loc = String(locationId || '').trim();
+        if (loc && MEDMANTRA_LOCATION_MAP[loc]) return MEDMANTRA_LOCATION_MAP[loc];
+        const raw = String(unitCode || '').trim().toLowerCase();
+        if (!raw) return '';
+        if (typeof UNIT_FOLDER_ALIASES !== 'undefined' && UNIT_FOLDER_ALIASES[raw]) {
+            return UNIT_FOLDER_ALIASES[raw];
+        }
+        return raw;
+    }
+
+    const DEFAULT_UNIT_BILLING_RULES = {
+        navi_mumbai: {
+            pct_rules: [
+                {
+                    id: 'NM_OT_125_INVASIVE',
+                    enabled: true,
+                    targetServiceType: 'OT Charges',
+                    baseServiceType: 'Invasive Procedures',
+                    baseNamePattern: '',
+                    baseServiceCode: '',
+                    pct: 125,
+                    baseField: 'pre_discount',
+                    scope: 'bill_or_request',
+                    rounding: '2dp',
+                    includeIgnoredBase: true,
+                    overrideSOC: true
+                },
+                {
+                    id: 'NM_CATH_127_PROC',
+                    enabled: true,
+                    targetServiceType: 'Cathlab Charges',
+                    baseServiceType: 'Cath Lab Procedures',
+                    baseNamePattern: '',
+                    baseServiceCode: '',
+                    pct: 127,
+                    baseField: 'pre_discount',
+                    scope: 'same_service_id',
+                    rounding: '2dp',
+                    includeIgnoredBase: true,
+                    overrideSOC: true
+                }
+            ],
+            bed_ot_map: []
+        },
+        bangalore_bannerghatta: {
+            pct_rules: [
+                {
+                    id: 'BGR_OT_120_SURGEON',
+                    enabled: true,
+                    targetServiceType: 'OT Charges',
+                    baseServiceType: 'Surgeon Fees',
+                    baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES',
+                    baseServiceCode: '2121',
+                    pct: 120,
+                    baseField: 'pre_discount',
+                    scope: 'bill_or_request',
+                    rounding: '2dp',
+                    includeIgnoredBase: true,
+                    overrideSOC: true
+                }
+            ],
+            bed_ot_map: []
+        }
+    };
+
+    function getUnitBillingRulesStorageKey(unitCode) {
+        return 'apollo_unit_billing_rules_v1_' + (canonicalizeUnitCode(unitCode) || 'default');
+    }
+
+    window.getUnitBillingRules = function(explicitUnit, locationId) {
+        const canon = canonicalizeUnitCode(explicitUnit || window.getActiveBedCategoryUnitCode(null, true), locationId);
+        // 1. User-saved unit rules in browser storage
+        try {
+            const raw = localStorage.getItem(getUnitBillingRulesStorageKey(canon));
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && (Array.isArray(parsed.pct_rules) || Array.isArray(parsed.bed_ot_map))) {
+                    return {
+                        unit_code: canon,
+                        pct_rules: Array.isArray(parsed.pct_rules) ? parsed.pct_rules.map(r => ({ ...r })) : [],
+                        bed_ot_map: Array.isArray(parsed.bed_ot_map) ? parsed.bed_ot_map.map(m => ({ ...m })) : []
+                    };
+                }
+            }
+        } catch (e) {}
+        // 2. Embedded rules on active ingested/deployed SOC metadata
+        try {
+            if (socParsedResult && socParsedResult._unitBillingRules && canonicalizeUnitCode(socParsedResult._unitBillingRules.unit_code) === canon) {
+                return {
+                    unit_code: canon,
+                    pct_rules: (socParsedResult._unitBillingRules.pct_rules || []).map(r => ({ ...r })),
+                    bed_ot_map: (socParsedResult._unitBillingRules.bed_ot_map || []).map(m => ({ ...m }))
+                };
+            }
+            const deps = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
+            const depWithRules = deps.find(d => d && d.billing_relationship_rules && canonicalizeUnitCode(d.unit_code || d.target_unit) === canon);
+            if (depWithRules && depWithRules.billing_relationship_rules) {
+                const br = depWithRules.billing_relationship_rules;
+                return {
+                    unit_code: canon,
+                    pct_rules: (br.pct_rules || []).map(r => ({ ...r })),
+                    bed_ot_map: (br.bed_ot_map || []).map(m => ({ ...m }))
+                };
+            }
+        } catch (e) {}
+        // 3. Built-in unit defaults (Navi Mumbai 125%/127%, BG Road 120%)
+        const def = DEFAULT_UNIT_BILLING_RULES[canon] || { pct_rules: [], bed_ot_map: [] };
+        return {
+            unit_code: canon,
+            pct_rules: def.pct_rules.map(r => ({ ...r })),
+            bed_ot_map: def.bed_ot_map.map(m => ({ ...m }))
+        };
+    };
+
+    function resolveUnitBedOTOverride(unitRules, roomCategory, serviceTypeName, serviceName) {
+        if (!unitRules || !Array.isArray(unitRules.bed_ot_map) || unitRules.bed_ot_map.length === 0) return null;
+        const billBedNorm = normalizeBedKey(roomCategory);
+        if (!billBedNorm) return null;
+        const stNorm = (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(serviceTypeName)
+            : String(serviceTypeName || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const nameUp = String(serviceName || '').toUpperCase();
+        for (const entry of unitRules.bed_ot_map) {
+            if (!entry || entry.enabled === false) continue;
+            const entryBedNorm = normalizeBedKey(entry.patientBed || '');
+            if (!entryBedNorm || entryBedNorm !== billBedNorm) continue;
+            const targetST = (typeof normalizeServiceTypeKey === 'function')
+                ? normalizeServiceTypeKey(entry.targetServiceType || '')
+                : String(entry.targetServiceType || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+            if (targetST && stNorm && targetST !== stNorm && !nameUp.includes(targetST.toUpperCase())) continue;
+            if (targetST && !stNorm && !nameUp.includes(targetST.toUpperCase())) continue;
+            return entry;
+        }
+        return null;
+    }
+
+    function applyUnitBillingRelationshipRules(rows, activeUnitCode) {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+
+        const normST = (v) => (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(v)
+            : String(v || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+        const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+
+        // Partition rows by canonical unit (supports single-unit OR multi-unit ERA discharge files via locationId!)
+        const rowsByUnit = {};
+        rows.forEach(r => {
+            if (!r) return;
+            const u = canonicalizeUnitCode(activeUnitCode, r.locationId);
+            if (!rowsByUnit[u]) rowsByUnit[u] = [];
+            rowsByUnit[u].push(r);
+        });
+
+        Object.keys(rowsByUnit).forEach(unitKey => {
+            const unitRows = rowsByUnit[unitKey];
+            const unitRules = (typeof window.getUnitBillingRules === 'function')
+                ? window.getUnitBillingRules(unitKey)
+                : (DEFAULT_UNIT_BILLING_RULES[unitKey] || { pct_rules: [], bed_ot_map: [] });
+            const activePctRules = (unitRules.pct_rules || []).filter(r => r && r.enabled !== false && Number(r.pct) > 0);
+            if (activePctRules.length === 0) return;
+
+            const matchesTarget = (row, rule) => {
+                if (row.isIgnored) return false;
+                if (isInsidePackageType(row.rateType)) return false;
+                const rowST = normST(row.serviceTypeName);
+                const tgtST = normST(rule.targetServiceType);
+                if (tgtST && rowST && rowST === tgtST) return true;
+                const nameUp = String(row.serviceName || '').toUpperCase();
+                if (tgtST === 'ot charges' && (nameUp.includes('OPERATION THEATRE') || nameUp.includes('OT CHARGE'))) return true;
+                if (tgtST === 'cathlab charges' && nameUp.includes('CATHLAB CHARGE')) return true;
+                return false;
+            };
+
+            const matchesBase = (row, rule) => {
+                // Strictly exclude Inside Package items from Outside Package bases (never cross-contaminate!)
+                if (isInsidePackageType(row.rateType)) return false;
+                // Read ignored rows (e.g. Professional Charges -> Surgeon Fees!) ONLY when includeIgnoredBase is enabled
+                if (row.isIgnored && !rule.includeIgnoredBase) return false;
+                // Exclude zero-rated cancellations
+                const val = (rule.baseField === 'net') ? Number(row.billedRate || 0) : Number(row.billedRatePreDiscount || row.billedRate || 0);
+                if (isNaN(val) || val === 0) return false;
+                // Never let target rows count as their own base
+                const rowST = normST(row.serviceTypeName);
+                const tgtST = normST(rule.targetServiceType);
+                if (tgtST && rowST && rowST === tgtST) return false;
+
+                const baseST = normST(rule.baseServiceType);
+                if (baseST && rowST && rowST === baseST) return true;
+
+                const nameUp = String(row.serviceName || '').toUpperCase();
+                if (rule.baseNamePattern) {
+                    const pats = String(rule.baseNamePattern).split('|').map(s => s.trim().toUpperCase()).filter(Boolean);
+                    if (pats.some(p => nameUp.includes(p))) return true;
+                }
+                if (rule.baseServiceCode) {
+                    const cleanRowCode = String(row.serviceId || '').replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
+                    const cleanRuleCode = String(rule.baseServiceCode).replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
+                    if (cleanRowCode && cleanRuleCode && cleanRowCode === cleanRuleCode) return true;
+                }
+                return false;
+            };
+
+            const getBaseAmount = (row, rule) => {
+                if (rule.baseField === 'net') {
+                    return (row.totalValue !== null && row.totalValue !== undefined && row.quantity > 1)
+                        ? Number(row.totalValue)
+                        : Number(row.billedRate || 0);
+                }
+                return Number(row.billedRatePreDiscount || row.billedRate || 0);
+            };
+
+            const getPairingKeys = (row, rule) => {
+                const bill = String(row.billNo || '').trim().toUpperCase();
+                const ip = String(row.ipNo || '').trim().toUpperCase();
+                const req = String(row.requestNo || '').trim().toUpperCase();
+                const dt = String(row.serviceDate || row.startDate || '').trim().toUpperCase();
+                const sid = String(row.serviceId || '').replace(/^[#\s]+/, '').trim().toUpperCase();
+                const primary = bill || ip;
+                if (!primary) return [];
+                if (rule.scope === 'same_service_id') {
+                    const out = [];
+                    if (req && sid) out.push(`BILL_REQ_SID::${primary}|${req}|${sid}`);
+                    if (sid) out.push(`BILL_SID::${primary}|${sid}`);
+                    if (req) out.push(`BILL_REQ::${primary}|${req}`);
+                    out.push(`BILL::${primary}`);
+                    return out;
+                }
+                const out = [];
+                if (req) out.push(`BILL_REQ::${primary}|${req}`);
+                if (dt) out.push(`BILL_DATE::${primary}|${dt}`);
+                out.push(`BILL::${primary}`);
+                if (ip && ip !== primary) out.push(`IP::${ip}`);
+                return out;
+            };
+
+            activePctRules.forEach(rule => {
+                // Index all candidate base rows under every cascade key level
+                const baseBuckets = {};
+                unitRows.forEach(r => {
+                    if (!matchesBase(r, rule)) return;
+                    getPairingKeys(r, rule).forEach(k => {
+                        if (!baseBuckets[k]) baseBuckets[k] = [];
+                        baseBuckets[k].push(r);
+                    });
+                });
+
+                // Group target rows by their finest key that has matching base rows
+                const matchedGroups = new Map();
+                const unmatchedTargets = [];
+                unitRows.forEach(tRow => {
+                    if (!matchesTarget(tRow, rule)) return;
+                    if (rule.overrideSOC === false && tRow.expectedTariff !== null && tRow.expectedTariff !== undefined) return;
+                    // Optional Bed -> OT % override takes priority when configured for this bed
+                    const bedOv = resolveUnitBedOTOverride(unitRules, tRow.roomCategory, tRow.serviceTypeName, tRow.serviceName);
+                    const effectivePct = (bedOv && typeof bedOv.pctOverride === 'number' && !isNaN(bedOv.pctOverride) && bedOv.pctOverride > 0)
+                        ? bedOv.pctOverride
+                        : Number(rule.pct);
+
+                    const keys = getPairingKeys(tRow, rule);
+                    let chosenKey = null;
+                    for (const k of keys) {
+                        if (baseBuckets[k] && baseBuckets[k].length > 0) {
+                            chosenKey = k;
+                            break;
+                        }
+                    }
+                    if (!chosenKey) {
+                        unmatchedTargets.push({ tRow, effectivePct });
+                        return;
+                    }
+                    if (!matchedGroups.has(chosenKey)) {
+                        matchedGroups.set(chosenKey, { bases: baseBuckets[chosenKey], targets: [] });
+                    }
+                    matchedGroups.get(chosenKey).targets.push({ tRow, effectivePct });
+                });
+
+                // Reconcile each matched group (anti-double-counting for multi-surgery buckets!)
+                matchedGroups.forEach(({ bases, targets }) => {
+                    // Net sum of base rows (naturally nets any negative cancellation rows!)
+                    const totalBaseAmt = round2(bases.reduce((acc, b) => acc + getBaseAmount(b, rule), 0));
+                    if (totalBaseAmt <= 0) {
+                        targets.forEach(({ tRow }) => {
+                            const note = ` [${rule.id}:CANCELLED_BASE] Matched base rows netted to ₹0 (cancelled/reversed); SOC rate preserved.`;
+                            tRow.explanation = (tRow.explanation || '') + note;
+                            tRow.baseExplanation = tRow.explanation;
+                        });
+                        return;
+                    }
+
+                    const baseRefNames = Array.from(new Set(bases.map(b => `${b.serviceId ? b.serviceId + ' ' : ''}${b.serviceName}`))).slice(0, 3).join(', ');
+
+                    if (targets.length === 1) {
+                        const { tRow, effectivePct } = targets[0];
+                        const computedExpected = round2(totalBaseAmt * (effectivePct / 100));
+                        tRow.socReferenceRate = tRow.expectedTariff;
+                        tRow.expectedTariff = computedExpected;
+                        tRow.baseReferenceAmount = totalBaseAmt;
+                        tRow.baseReferenceService = `${bases.length} row(s): ${baseRefNames}`;
+                        tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${totalBaseAmt.toLocaleString('en-IN')} (${rule.baseServiceType}, ${rule.baseField === 'pre_discount' ? 'Pre-Disc' : 'Net'}) = ₹${computedExpected.toLocaleString('en-IN')}`;
+                        if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') {
+                            tRow.status = 'Matching';
+                        }
+                        tRow.explanation = `${tRow.appliedFormula} [Base: ${tRow.baseReferenceService}].`;
+                        tRow.baseExplanation = tRow.explanation;
+                        computeRowAuditStatusAndDiff(tRow);
+                    } else {
+                        // Multiple target rows in same bucket: first match 1:1 exact ratio pairs, then allocate remaining base proportionally (zero double-counting!)
+                        const usedBaseIdx = new Set();
+                        const remainingTargets = [];
+                        targets.forEach(tObj => {
+                            const { tRow, effectivePct } = tObj;
+                            let exactIdx = -1;
+                            for (let bi = 0; bi < bases.length; bi++) {
+                                if (usedBaseIdx.has(bi)) continue;
+                                const bAmt = getBaseAmount(bases[bi], rule);
+                                const exp = round2(bAmt * (effectivePct / 100));
+                                const discExp = round2(exp * (1 - (Number(tRow.discountApplied || 0) / 100)));
+                                if (Math.abs(tRow.billedRate - exp) <= 1 || Math.abs(tRow.billedRate - discExp) <= 1) {
+                                    exactIdx = bi;
+                                    break;
+                                }
+                            }
+                            if (exactIdx !== -1) {
+                                usedBaseIdx.add(exactIdx);
+                                const bRow = bases[exactIdx];
+                                const bAmt = round2(getBaseAmount(bRow, rule));
+                                const computedExpected = round2(bAmt * (effectivePct / 100));
+                                tRow.socReferenceRate = tRow.expectedTariff;
+                                tRow.expectedTariff = computedExpected;
+                                tRow.baseReferenceAmount = bAmt;
+                                tRow.baseReferenceService = `${bRow.serviceId ? bRow.serviceId + ' ' : ''}${bRow.serviceName}`;
+                                tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${bAmt.toLocaleString('en-IN')} (1:1 Matched ${rule.baseServiceType}) = ₹${computedExpected.toLocaleString('en-IN')}`;
+                                if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') tRow.status = 'Matching';
+                                tRow.explanation = `${tRow.appliedFormula}.`;
+                                tRow.baseExplanation = tRow.explanation;
+                                computeRowAuditStatusAndDiff(tRow);
+                            } else {
+                                remainingTargets.push(tObj);
+                            }
+                        });
+
+                        if (remainingTargets.length > 0) {
+                            const remBaseSum = round2(bases.reduce((acc, b, idx) => usedBaseIdx.has(idx) ? acc : acc + getBaseAmount(b, rule), 0));
+                            if (remBaseSum <= 0) {
+                                remainingTargets.forEach(({ tRow }) => {
+                                    const note = ` [${rule.id}:UNALLOCATED_TARGET] All base "${rule.baseServiceType}" rows were already paired 1:1 with other target rows; SOC rate preserved for review.`;
+                                    tRow.explanation = (tRow.explanation || '') + note;
+                                    tRow.baseExplanation = tRow.explanation;
+                                });
+                            } else {
+                                const remTargetBilledSum = remainingTargets.reduce((acc, o) => acc + Math.max(0, Number(o.tRow.billedRate || 0)), 0);
+                                remainingTargets.forEach(({ tRow, effectivePct }) => {
+                                    const share = remTargetBilledSum > 0 ? (Math.max(0, Number(tRow.billedRate || 0)) / remTargetBilledSum) : (1 / remainingTargets.length);
+                                    const allocBase = round2(remBaseSum * share);
+                                    const computedExpected = round2(allocBase * (effectivePct / 100));
+                                    tRow.socReferenceRate = tRow.expectedTariff;
+                                    tRow.expectedTariff = computedExpected;
+                                    tRow.baseReferenceAmount = allocBase;
+                                    tRow.baseReferenceService = `Proportional share of ₹${remBaseSum.toLocaleString('en-IN')} (${baseRefNames})`;
+                                    tRow.appliedFormula = `[${rule.id} Multi-Row] ${effectivePct}% × ₹${allocBase.toLocaleString('en-IN')} = ₹${computedExpected.toLocaleString('en-IN')}`;
+                                    if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') tRow.status = 'Matching';
+                                    tRow.explanation = `${tRow.appliedFormula}.`;
+                                    tRow.baseExplanation = tRow.explanation;
+                                    computeRowAuditStatusAndDiff(tRow);
+                                });
+                            }
+                        }
+                    }
+                });
+
+                // Annotate unmatched targets clearly (never overwrite existing SOC rate with 0!)
+                unmatchedTargets.forEach(({ tRow }) => {
+                    const note = ` [${rule.id}:MISSING_BASE] No Outside-Package "${rule.baseServiceType}" row found on bill to derive ${rule.pct}% charge.`;
+                    tRow.explanation = (tRow.explanation || '') + note;
+                    tRow.baseExplanation = tRow.explanation;
+                });
+            });
+        });
+    }
+
+    window.updateAuditUnitRulesBanner = function(explicitUnit) {
+        const sumEl = document.getElementById('audit-unit-rules-summary');
+        if (!sumEl) return;
+        const unitCode = explicitUnit || (document.getElementById('audit-bu-select')?.value) || '';
+        const rules = window.getUnitBillingRules(unitCode);
+        const activePct = (rules.pct_rules || []).filter(r => r.enabled !== false);
+        const activeBed = (rules.bed_ot_map || []).filter(m => m.enabled !== false && m.patientBed && m.mappedSocBed);
+        const parts = [];
+        activePct.forEach(r => parts.push(`${r.targetServiceType} = ${r.pct}% × ${r.baseServiceType}`));
+        if (activeBed.length > 0) parts.push(`${activeBed.length} Bed → OT link(s)`);
+        sumEl.textContent = parts.length > 0 ? `· Active Unit Rules (${rules.unit_code.toUpperCase()}): ${parts.join(' · ')}` : '';
+    };
+
+    window.toggleSOCUnitRulesPanel = function() {
+        const body = document.getElementById('soc-unit-rules-panel-body');
+        const btn = document.getElementById('btn-toggle-soc-unit-rules');
+        if (!body) return;
+        const isHidden = body.style.display === 'none' || !body.style.display;
+        body.style.display = isHidden ? 'flex' : 'none';
+        if (btn) btn.textContent = isHidden ? '▾ Hide Unit Rules' : '▸ Configure Unit Rules';
+        if (isHidden) window.renderSOCUnitBillingRulesUI();
+    };
+
+    window.openUnitRulesFromAudit = function() {
+        const activeUnit = document.getElementById('audit-bu-select')?.value || '';
+        const ingSel = document.getElementById('soc-target-unit-select');
+        const canon = canonicalizeUnitCode(activeUnit);
+        if (ingSel && canon) {
+            const matchOpt = Array.from(ingSel.options).find(o => canonicalizeUnitCode(o.value) === canon);
+            if (matchOpt) { ingSel.value = matchOpt.value; }
+        }
+        const navBtn = document.getElementById('tab-ingester-btn') || document.querySelector('[data-tab="ingester"], #nav-ingester');
+        if (navBtn) navBtn.click();
+        const body = document.getElementById('soc-unit-rules-panel-body');
+        const btn = document.getElementById('btn-toggle-soc-unit-rules');
+        if (body) body.style.display = 'flex';
+        if (btn) btn.textContent = '▾ Hide Unit Rules';
+        window.renderSOCUnitBillingRulesUI(canon);
+        const card = document.getElementById('soc-unit-rules-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+
+    window.renderSOCUnitBillingRulesUI = function(explicitUnit) {
+        const uCode = canonicalizeUnitCode(explicitUnit || window.getActiveBedCategoryUnitCode(null, false));
+        const rules = window.getUnitBillingRules(uCode);
+        const unitBadge = document.getElementById('soc-rules-unit-badge');
+        const countBadge = document.getElementById('soc-rules-active-badge');
+        const pctBody = document.getElementById('soc-pct-rules-tbody');
+        const bedBody = document.getElementById('soc-bed-ot-tbody');
+        if (unitBadge) unitBadge.textContent = `Unit: ${uCode.toUpperCase()}`;
+        const panelBodyEl = document.getElementById('soc-unit-rules-panel-body');
+        if (panelBodyEl) panelBodyEl.setAttribute('data-rendered-unit', uCode);
+
+        const activeCount = (rules.pct_rules || []).filter(r => r.enabled !== false).length + (rules.bed_ot_map || []).filter(m => m.enabled !== false && m.patientBed).length;
+        if (countBadge) {
+            countBadge.textContent = `${activeCount} Active Rule(s)`;
+            countBadge.style.display = activeCount > 0 ? 'inline-block' : 'none';
+        }
+
+        if (pctBody) {
+            pctBody.innerHTML = '';
+            if (!rules.pct_rules || rules.pct_rules.length === 0) {
+                pctBody.innerHTML = '<tr><td colspan="8" style="padding: 0.55rem; text-align: center; color: var(--text-muted); font-style: italic;">No percentage rules configured for this unit. Click a Quick Template above or "+ Add Custom % Rule".</td></tr>';
+            } else {
+                rules.pct_rules.forEach((r, idx) => {
+                    appendSOCPctRuleRowToBody(pctBody, r, idx);
+                });
+            }
+        }
+
+        if (bedBody) {
+            bedBody.innerHTML = '';
+            if (!rules.bed_ot_map || rules.bed_ot_map.length === 0) {
+                bedBody.innerHTML = '<tr><td colspan="6" style="padding: 0.55rem; text-align: center; color: var(--text-muted); font-style: italic;">No Bed → OT mappings defined yet. Click "+ Add Bed → OT Link" to map Patient Bed Category to its OT / Linked SOC Bed column.</td></tr>';
+            } else {
+                rules.bed_ot_map.forEach((m) => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'soc-bed-ot-row';
+                    tr.style.borderTop = '1px solid var(--border)';
+                    tr.innerHTML = `
+                        <td style="padding: 0.35rem 0.5rem;"><input type="checkbox" class="bedmap-enabled" ${m.enabled !== false ? 'checked' : ''}></td>
+                        <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-patient-bed" value="${escapeHtml(m.patientBed || '')}" placeholder="e.g. TWIN BED / PRIVATE" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+                        <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-target-st" value="${escapeHtml(m.targetServiceType || 'OT Charges')}" placeholder="e.g. OT Charges (or blank = all)" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+                        <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-soc-bed" value="${escapeHtml(m.mappedSocBed || '')}" placeholder="e.g. SEMI PRIVATE / OT GRADE A" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+                        <td style="padding: 0.35rem 0.5rem; width: 95px;"><input type="number" step="0.5" class="form-control bedmap-pct" value="${m.pctOverride !== undefined && m.pctOverride !== null && m.pctOverride !== '' ? Number(m.pctOverride) : ''}" placeholder="Optional %" style="font-size: 0.72rem; padding: 0.22rem 0.4rem; text-align: right; font-family: monospace;"></td>
+                        <td style="padding: 0.35rem 0.5rem;"><button type="button" onclick="this.closest('tr').remove()" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; padding: 0.15rem 0.45rem; font-size: 0.7rem; cursor: pointer;">✕</button></td>
+                    `;
+                    bedBody.appendChild(tr);
+                });
+            }
+        }
+        window.updateAuditUnitRulesBanner();
+    };
+
+    function appendSOCPctRuleRowToBody(pctBody, r = {}, idx = 0) {
+        if (!pctBody) return;
+        if (pctBody.querySelector('td[colspan]')) pctBody.innerHTML = '';
+        const tr = document.createElement('tr');
+        tr.className = 'soc-pct-rule-row';
+        tr.style.borderTop = '1px solid var(--border)';
+        const combinedHint = [r.baseNamePattern || '', r.baseServiceCode || ''].filter(Boolean).join(' | ');
+        tr.innerHTML = `
+            <td style="padding: 0.35rem 0.5rem;"><input type="checkbox" class="rule-enabled" ${r.enabled !== false ? 'checked' : ''}></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control rule-target-st" value="${escapeHtml(r.targetServiceType || '')}" placeholder="e.g. OT Charges" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control rule-base-st" value="${escapeHtml(r.baseServiceType || '')}" placeholder="e.g. Invasive Procedures" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control rule-base-hint" value="${escapeHtml(combinedHint)}" placeholder="Optional keyword or code (e.g. SURGEON FEE | 2121)" style="font-size: 0.71rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem; width: 76px;"><input type="number" step="0.5" class="form-control rule-pct" value="${r.pct !== undefined ? Number(r.pct) : 120}" style="font-size: 0.72rem; padding: 0.22rem 0.4rem; text-align: right; font-family: monospace;"></td>
+            <td style="padding: 0.35rem 0.5rem;">
+                <select class="form-control rule-base-field" style="font-size: 0.71rem; padding: 0.22rem 0.35rem;">
+                    <option value="pre_discount" ${(r.baseField || 'pre_discount') === 'pre_discount' ? 'selected' : ''}>Pre-Discount (Gross)</option>
+                    <option value="net" ${r.baseField === 'net' ? 'selected' : ''}>Net Billed</option>
+                </select>
+            </td>
+            <td style="padding: 0.35rem 0.5rem;">
+                <select class="form-control rule-scope" style="font-size: 0.71rem; padding: 0.22rem 0.35rem;">
+                    <option value="bill_or_request" ${(r.scope || 'bill_or_request') === 'bill_or_request' ? 'selected' : ''}>Same Bill / Request No</option>
+                    <option value="same_service_id" ${r.scope === 'same_service_id' ? 'selected' : ''}>Same Service ID (1:1)</option>
+                </select>
+            </td>
+            <td style="padding: 0.35rem 0.5rem;"><button type="button" onclick="this.closest('tr').remove()" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; padding: 0.15rem 0.45rem; font-size: 0.7rem; cursor: pointer;">✕</button></td>
+        `;
+        tr.setAttribute('data-rule-id', r.id || ('CUSTOM_PCT_' + Date.now().toString().slice(-4) + '_' + idx));
+        pctBody.appendChild(tr);
+    }
+
+    window.addSOCPctRuleRow = function(presetObj) {
+        const pctBody = document.getElementById('soc-pct-rules-tbody');
+        appendSOCPctRuleRowToBody(pctBody, presetObj || { pct: 120, baseField: 'pre_discount', scope: 'bill_or_request' }, Date.now() % 1000);
+    };
+
+    window.addSOCPctRulePreset = function(presetKey) {
+        const presets = {
+            ot_invasive: { id: 'OT_PCT_INVASIVE_' + Date.now().toString().slice(-3), targetServiceType: 'OT Charges', baseServiceType: 'Invasive Procedures', baseNamePattern: '', baseServiceCode: '', pct: 125, baseField: 'pre_discount', scope: 'bill_or_request' },
+            cathlab_proc: { id: 'CATH_PCT_PROC_' + Date.now().toString().slice(-3), targetServiceType: 'Cathlab Charges', baseServiceType: 'Cath Lab Procedures', baseNamePattern: '', baseServiceCode: '', pct: 127, baseField: 'pre_discount', scope: 'same_service_id' },
+            ot_surgeon: { id: 'OT_PCT_SURGEON_' + Date.now().toString().slice(-3), targetServiceType: 'OT Charges', baseServiceType: 'Surgeon Fees', baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE', baseServiceCode: '2121', pct: 120, baseField: 'pre_discount', scope: 'bill_or_request' },
+            anesthesia_surgeon: { id: 'ANES_PCT_SURGEON_' + Date.now().toString().slice(-3), targetServiceType: 'Anesthesia Charges', baseServiceType: 'Surgeon Fees', baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE', baseServiceCode: '2121', pct: 35, baseField: 'pre_discount', scope: 'bill_or_request' },
+            asst_surgeon: { id: 'ASST_PCT_SURGEON_' + Date.now().toString().slice(-3), targetServiceType: 'Assistant Surgeon Fees', baseServiceType: 'Surgeon Fees', baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE', baseServiceCode: '2121', pct: 25, baseField: 'pre_discount', scope: 'bill_or_request' }
+        };
+        const p = presets[presetKey];
+        if (!p) return;
+        window.addSOCPctRuleRow(p);
+    };
+
+    function collectSOCUnitBillingRulesFromUI(explicitUnit) {
+        const uCode = canonicalizeUnitCode(explicitUnit || window.getActiveBedCategoryUnitCode(null, false));
+        const pctRows = document.querySelectorAll('#soc-pct-rules-tbody tr.soc-pct-rule-row');
+        const bedRows = document.querySelectorAll('#soc-bed-ot-tbody tr.soc-bed-ot-row');
+        const panelEl = document.getElementById('soc-unit-rules-panel-body');
+        const renderedUnit = panelEl ? panelEl.getAttribute('data-rendered-unit') : '';
+        if (renderedUnit && renderedUnit !== uCode) return null;
+        const panelRendered = !!(panelEl && (pctRows.length > 0 || bedRows.length > 0 || panelEl.style.display === 'flex'));
+        if (!panelRendered) return null;
+
+        const pctRules = [];
+        pctRows.forEach((tr, idx) => {
+            const targetST = tr.querySelector('.rule-target-st')?.value.trim() || '';
+            const baseST = tr.querySelector('.rule-base-st')?.value.trim() || '';
+            const hintRaw = tr.querySelector('.rule-base-hint')?.value.trim() || '';
+            const pct = parseFloat(tr.querySelector('.rule-pct')?.value);
+            if (!targetST || !baseST || isNaN(pct) || pct <= 0) return;
+
+            const hintParts = hintRaw.split('|').map(s => s.trim()).filter(Boolean);
+            const codeTokens = hintParts.filter(t => /^[A-Za-z]?\d{2,10}$/.test(t));
+            const patternTokens = hintParts.filter(t => !/^[A-Za-z]?\d{2,10}$/.test(t));
+            const baseServiceCode = codeTokens[0] || (/surgeon|surgery/i.test(baseST) ? '2121' : '');
+            const baseNamePattern = patternTokens.join('|') || (/surgeon|surgery/i.test(baseST) ? 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES' : '');
+
+            pctRules.push({
+                id: tr.getAttribute('data-rule-id') || ('UNIT_RULE_' + idx),
+                enabled: !!tr.querySelector('.rule-enabled')?.checked,
+                targetServiceType: targetST,
+                baseServiceType: baseST,
+                baseNamePattern,
+                baseServiceCode,
+                pct: pct,
+                baseField: tr.querySelector('.rule-base-field')?.value || 'pre_discount',
+                scope: tr.querySelector('.rule-scope')?.value || 'bill_or_request',
+                rounding: '2dp',
+                includeIgnoredBase: true,
+                overrideSOC: true
+            });
+        });
+
+        const bedOtMap = [];
+        bedRows.forEach(tr => {
+            const patientBed = tr.querySelector('.bedmap-patient-bed')?.value.trim() || '';
+            const targetServiceType = tr.querySelector('.bedmap-target-st')?.value.trim() || '';
+            const mappedSocBed = tr.querySelector('.bedmap-soc-bed')?.value.trim() || '';
+            const pctRaw = tr.querySelector('.bedmap-pct')?.value.trim() || '';
+            if (!patientBed || (!mappedSocBed && pctRaw === '')) return;
+            bedOtMap.push({
+                enabled: !!tr.querySelector('.bedmap-enabled')?.checked,
+                patientBed,
+                targetServiceType,
+                mappedSocBed,
+                pctOverride: pctRaw !== '' && !isNaN(parseFloat(pctRaw)) ? parseFloat(pctRaw) : null
+            });
+        });
+
+        return { unit_code: uCode, pct_rules: pctRules, bed_ot_map: bedOtMap, updated_at: new Date().toISOString() };
+    }
+
+    window.addSOCBedOTMapRow = function() {
+        const bedBody = document.getElementById('soc-bed-ot-tbody');
+        if (!bedBody) return;
+        if (bedBody.querySelector('td[colspan]')) bedBody.innerHTML = '';
+        const tr = document.createElement('tr');
+        tr.className = 'soc-bed-ot-row';
+        tr.style.borderTop = '1px solid var(--border)';
+        tr.innerHTML = `
+            <td style="padding: 0.35rem 0.5rem;"><input type="checkbox" class="bedmap-enabled" checked></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-patient-bed" value="" placeholder="e.g. TWIN BED / PRIVATE" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-target-st" value="OT Charges" placeholder="e.g. OT Charges" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem;"><input type="text" class="form-control bedmap-soc-bed" value="" placeholder="e.g. SEMI PRIVATE / OT GRADE A" style="font-size: 0.72rem; padding: 0.22rem 0.4rem;"></td>
+            <td style="padding: 0.35rem 0.5rem; width: 95px;"><input type="number" step="0.5" class="form-control bedmap-pct" value="" placeholder="Optional %" style="font-size: 0.72rem; padding: 0.22rem 0.4rem; text-align: right; font-family: monospace;"></td>
+            <td style="padding: 0.35rem 0.5rem;"><button type="button" onclick="this.closest('tr').remove()" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; padding: 0.15rem 0.45rem; font-size: 0.7rem; cursor: pointer;">✕</button></td>
+        `;
+        bedBody.appendChild(tr);
+    };
+
+    window.saveSOCUnitBillingRulesFromUI = function() {
+        const uCode = canonicalizeUnitCode(window.getActiveBedCategoryUnitCode(null, false));
+        const payload = collectSOCUnitBillingRulesFromUI(uCode) || { unit_code: uCode, pct_rules: [], bed_ot_map: [], updated_at: new Date().toISOString() };
+        try {
+            localStorage.setItem(getUnitBillingRulesStorageKey(uCode), JSON.stringify(payload));
+        } catch (e) {}
+        if (socParsedResult) {
+            socParsedResult._unitBillingRules = payload;
+            if (typeof refreshSOCJsonPreview === 'function') refreshSOCJsonPreview(socParsedResult);
+        }
+        window.renderSOCUnitBillingRulesUI(uCode);
+        showToast(`Saved ${payload.pct_rules.length} % rule(s) & ${payload.bed_ot_map.length} Bed → OT link(s) for ${uCode.toUpperCase()} — automatically included in Download JSON!`, 'success');
+    };
+
+    window.resetSOCUnitBillingRules = function() {
+        const uCode = canonicalizeUnitCode(window.getActiveBedCategoryUnitCode(null, false));
+        try { localStorage.removeItem(getUnitBillingRulesStorageKey(uCode)); } catch (e) {}
+        if (socParsedResult) delete socParsedResult._unitBillingRules;
+        window.renderSOCUnitBillingRulesUI(uCode);
+        showToast(`Restored official default billing rules for ${uCode.toUpperCase()}.`, 'info');
+    };
+
     window.onIngesterUnitChanged = function(unitCode) {
         window.updateIngesterActiveUnitBadge(unitCode);
         if (typeof renderSOCMappingGrid === 'function') {
             renderSOCMappingGrid(socParsedResult || {});
         }
+        if (typeof window.renderSOCSurchargeGrid === 'function') {
+            window.renderSOCSurchargeGrid(unitCode);
+        }
+        if (typeof window.renderSOCUnitBillingRulesUI === 'function') {
+            window.renderSOCUnitBillingRulesUI(unitCode);
+        }
         const cats = window.getApolloBedCategories(unitCode);
         showToast(`Active Unit Room Categories switched: ${cats.length} official bed types loaded for ${String(unitCode || '').toUpperCase()}.`, 'info');
     };
 
-    // Build case- & prefix-tolerant lookup map for an individual hospital's SOC (with multi-slot _slabs grouping!)
+    // Build case- & prefix-tolerant lookup map for an individual hospital's SOC (with multi-slot _slabs grouping, duplicate-ID candidate preservation & O(1) strict-name index!)
     function buildTariffIndexMap(records) {
         const mapObj = {};
         const secondaryNumMap = {};
         const slabsByKey = {};
+        const candidatesByKey = {};
+        const byIdAndType = {};
+        const byStrictName = {};
         if (!Array.isArray(records)) return mapObj;
 
         const hasSlotBounds = (rec) => rec && (
             (rec.from_unit !== null && rec.from_unit !== undefined && rec.from_unit !== '') ||
             (rec.to_unit !== null && rec.to_unit !== undefined && rec.to_unit !== '')
         );
+
+        const normSTKey = (v) => (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(v)
+            : String(v || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
 
         const registerKey = (targetMap, key, rec) => {
             if (!key) return;
@@ -4467,12 +5178,25 @@
                 slabsByKey[key].push(rec);
                 if (!targetMap[key]) targetMap[key] = rec;
             } else {
+                if (!candidatesByKey[key]) candidatesByKey[key] = [];
+                if (!candidatesByKey[key].includes(rec)) candidatesByKey[key].push(rec);
                 targetMap[key] = rec;
+                const rawType = rec.service_type || rec.servicetypename || rec.category || '';
+                if (isRealSOCCategory(rawType)) {
+                    const compKey = key + '||' + normSTKey(rawType);
+                    if (!byIdAndType[compKey]) byIdAndType[compKey] = [];
+                    if (!byIdAndType[compKey].includes(rec)) byIdAndType[compKey].push(rec);
+                }
             }
         };
 
         records.forEach(r => {
             if (!r) return;
+            const strictNm = normalizeStrictName(r.name || '');
+            if (strictNm && !hasSlotBounds(r)) {
+                if (!byStrictName[strictNm]) byStrictName[strictNm] = [];
+                byStrictName[strictNm].push(r);
+            }
             const rawId = String(r.id || r.code || r.service_code || '').trim();
             if (!rawId) return;
             registerKey(mapObj, rawId, r);
@@ -4495,8 +5219,10 @@
                         if (!secondaryNumMap[numTail]) secondaryNumMap[numTail] = { ...r, _slabs: [] };
                         if (!Array.isArray(secondaryNumMap[numTail]._slabs)) secondaryNumMap[numTail]._slabs = [];
                         secondaryNumMap[numTail]._slabs.push(r);
-                    } else if (!secondaryNumMap[numTail]) {
-                        secondaryNumMap[numTail] = r;
+                    } else {
+                        if (!secondaryNumMap[numTail]) secondaryNumMap[numTail] = r;
+                        if (!candidatesByKey[numTail]) candidatesByKey[numTail] = [];
+                        if (!candidatesByKey[numTail].includes(r)) candidatesByKey[numTail].push(r);
                     }
                 }
             }
@@ -4538,6 +5264,9 @@
                 mapObj[k] = cand;
             }
         }
+        mapObj.__candidatesByKey = candidatesByKey;
+        mapObj.__byIdAndType = byIdAndType;
+        mapObj.__byStrictName = byStrictName;
         return mapObj;
     }
 
@@ -4724,29 +5453,74 @@
         };
     }
 
-    function lookupTariffInMap(socMap, serviceIdRaw, serviceId, unpaddedServiceId) {
+    function lookupTariffInMap(socMap, serviceIdRaw, serviceId, unpaddedServiceId, billServiceName = '', billServiceTypeName = '', strictNameVerify = false) {
         if (!socMap) return null;
         const raw = String(serviceIdRaw || '').trim();
         const rawNoHash = raw.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
         const rawUpper = rawNoHash.toUpperCase();
         const rawUnpad = rawUpper.replace(/^0+/, '');
         const cleanId = String(serviceId || '').trim();
+        const cleanUpper = cleanId.toUpperCase();
         const unpadId = String(unpaddedServiceId || '').trim();
-        return (
-            (rawUpper && socMap[rawUpper]) ||
-            (rawNoHash && socMap[rawNoHash]) ||
-            (raw && socMap[raw]) ||
-            (raw && socMap[raw.toUpperCase()]) ||
-            (rawUnpad && socMap[rawUnpad]) ||
-            (cleanId && socMap[cleanId]) ||
-            (cleanId && socMap[cleanId.toUpperCase()]) ||
-            (unpadId && socMap[unpadId]) ||
-            null
-        );
+
+        const keyOrder = [];
+        [rawUpper, rawNoHash, raw, raw.toUpperCase(), rawUnpad, cleanId, cleanUpper, unpadId].forEach(k => {
+            if (k && !keyOrder.includes(k)) keyOrder.push(k);
+        });
+
+        const normSTKey = (v) => (typeof normalizeServiceTypeKey === 'function')
+            ? normalizeServiceTypeKey(v)
+            : String(v || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const billSTNorm = normSTKey(billServiceTypeName);
+
+        // 1. Check composite (ID || ServiceTypeName) index first for duplicate-ID items (e.g. Navi Mumbai Cathlab 169393)
+        if (billSTNorm && socMap.__byIdAndType) {
+            for (const k of keyOrder) {
+                const compList = socMap.__byIdAndType[k + '||' + billSTNorm];
+                if (Array.isArray(compList) && compList.length > 0) {
+                    if (!strictNameVerify || !billServiceName) return compList[0];
+                    for (const cand of compList) {
+                        if (verifyStrictServiceMatch(cand, billServiceName, billServiceTypeName).ok) return cand;
+                    }
+                }
+            }
+        }
+
+        // 2. Collect all candidate records matching any ID key in strict priority order
+        const seen = new Set();
+        const candidates = [];
+        for (const k of keyOrder) {
+            const direct = socMap[k];
+            if (direct && !seen.has(direct)) { seen.add(direct); candidates.push(direct); }
+            const list = socMap.__candidatesByKey && socMap.__candidatesByKey[k];
+            if (Array.isArray(list)) {
+                for (const c of list) {
+                    if (c && !seen.has(c)) { seen.add(c); candidates.push(c); }
+                }
+            }
+        }
+
+        if (candidates.length === 0) return null;
+        if (!strictNameVerify || !billServiceName) return candidates[0];
+
+        // 3. Strict Name + ServiceType verification across all candidates matching that Service ID
+        let firstMismatch = null;
+        for (const cand of candidates) {
+            const chk = verifyStrictServiceMatch(cand, billServiceName, billServiceTypeName);
+            if (chk.ok) return cand;
+            if (!firstMismatch) firstMismatch = { ...chk, candidate: cand };
+        }
+        return {
+            __strictMismatch: true,
+            reasonCode: firstMismatch.reasonCode,
+            matchedSocName: firstMismatch.socName || '',
+            matchedSocType: firstMismatch.socType || '',
+            candidate: firstMismatch.candidate
+        };
     }
 
-    // Universal dynamic bed & ICU rate resolver for uploaded/deployed hospital SOCs
-    function resolveDynamicSOCRate(item, isOpAudit, roomCategory, cleanedRoom) {
+    // Strict dynamic bed & ICU rate resolver for uploaded/deployed hospital SOCs (Zero fuzzy/nearby fallbacks!)
+    function resolveDynamicSOCRate(item, isOpAudit, roomCategory, cleanedRoom, explicitUnitCode, mappedBedOverride) {
         if (!item) return { rate: null, matchedBed: null };
 
         const ratesObj = (item.rates && typeof item.rates === 'object') ? item.rates : {};
@@ -4765,19 +5539,21 @@
             if (typeof v === 'number' && !isNaN(v) && v >= 0) {
                 if (k.includes('/')) {
                     // Split slash-grouped MedMantra headers on the fly (e.g. "DELUX / DELUX SINDOORI / APOLLO SUITE")
-                    // so individual ward names match cleanly and giant concatenated strings never hijack substring length!
+                    // Only normalize pure spacing/spelling variants — NEVER cross-map distinct clinical beds!
                     k.split('/').forEach(part => {
                         const p = normalizeBedKey(part);
                         if (!p) return;
                         registerNormRate(p, v, part.trim());
-                        if (p === 'SEMIPRIVATE') registerNormRate('SEMI PRIVATE', v, 'SEMI PRIVATE');
-                        if (p === 'SPL SEMI PRIVATE' || p === 'SPL SEMIPRIVATE') registerNormRate('SPECIAL SEMI PRIVATE', v, 'SPECIAL SEMI PRIVATE');
-                        if (p === 'DELUX') registerNormRate('DELUXE', v, 'DELUX');
-                        if (p === 'DELUXE') registerNormRate('DELUX', v, 'DELUXE');
-                        if (p === 'DELUX SINDOORI') registerNormRate('DELUX SINDOORI BLOCK', v, 'DELUX SINDOORI');
-                        if (p === 'DAY CARE') registerNormRate('DAYCARE', v, 'DAY CARE');
-                        if (p === 'DAYCARE') registerNormRate('DAY CARE', v, 'DAYCARE');
-                        if (p === 'STANDARD') registerNormRate('STANDARD BED', v, 'STANDARD');
+                        if (p === 'SEMIPRIVATE') registerNormRate('SEMI PRIVATE', v, part.trim());
+                        if (p === 'SEMI PRIVATE') registerNormRate('SEMIPRIVATE', v, part.trim());
+                        if (p === 'SPL SEMI PRIVATE' || p === 'SPL SEMIPRIVATE') registerNormRate('SPECIAL SEMI PRIVATE', v, part.trim());
+                        if (p === 'DELUX') registerNormRate('DELUXE', v, part.trim());
+                        if (p === 'DELUXE') registerNormRate('DELUX', v, part.trim());
+                        if (p === 'DAY CARE') registerNormRate('DAYCARE', v, part.trim());
+                        if (p === 'DAYCARE') registerNormRate('DAY CARE', v, part.trim());
+                        if (p === 'ONCO DAY CARE') registerNormRate('ONCO DAYCARE', v, part.trim());
+                        if (p === 'ONCO DAYCARE') registerNormRate('ONCO DAY CARE', v, part.trim());
+                        if (p === 'STANDARD') registerNormRate('STANDARD BED', v, part.trim());
                     });
                 } else {
                     const nk = normalizeBedKey(k);
@@ -4787,200 +5563,67 @@
                         if (nk === 'DELUX' && normRates['DELUXE'] === undefined) { normRates['DELUXE'] = v; origKeyByNorm['DELUXE'] = k; }
                         if (nk === 'DELUXE' && normRates['DELUX'] === undefined) { normRates['DELUX'] = v; origKeyByNorm['DELUX'] = k; }
                         if (nk === 'SEMIPRIVATE' && normRates['SEMI PRIVATE'] === undefined) { normRates['SEMI PRIVATE'] = v; origKeyByNorm['SEMI PRIVATE'] = k; }
+                        if (nk === 'SEMI PRIVATE' && normRates['SEMIPRIVATE'] === undefined) { normRates['SEMIPRIVATE'] = v; origKeyByNorm['SEMIPRIVATE'] = k; }
                         if (nk === 'DAYCARE' && normRates['DAY CARE'] === undefined) { normRates['DAY CARE'] = v; origKeyByNorm['DAY CARE'] = k; }
+                        if (nk === 'DAY CARE' && normRates['DAYCARE'] === undefined) { normRates['DAYCARE'] = v; origKeyByNorm['DAYCARE'] = k; }
+                        if (nk === 'ONCO DAYCARE' && normRates['ONCO DAY CARE'] === undefined) { normRates['ONCO DAY CARE'] = v; origKeyByNorm['ONCO DAY CARE'] = k; }
+                        if (nk === 'ONCO DAY CARE' && normRates['ONCO DAYCARE'] === undefined) { normRates['ONCO DAYCARE'] = v; origKeyByNorm['ONCO DAYCARE'] = k; }
                     }
                 }
             }
         }
+
+        const hasBedWiseColumns = Object.keys(normRates).length > 0;
 
         if (isOpAudit) {
-            if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD' };
-            for (const opKey of ['OPD', 'OUTPATIENT', 'OP', 'DAYCARE', 'DAY CARE']) {
-                if (normRates[opKey] !== undefined) return { rate: normRates[opKey], matchedBed: origKeyByNorm[opKey] };
+            for (const opKey of ['OPD', 'OUTPATIENT', 'OP']) {
+                if (normRates[opKey] !== undefined) return { rate: normRates[opKey], matchedBed: origKeyByNorm[opKey], matchTier: 'EXACT_OPD' };
             }
-            if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate' };
-            if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate' };
-            return { rate: null, matchedBed: null };
+            if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD', matchTier: 'EXACT_OPD' };
+            if (!hasBedWiseColumns) {
+                if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate', matchTier: 'FLAT_BASE' };
+                if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate', matchTier: 'FLAT_BASE' };
+            }
+            return { rate: null, matchedBed: null, bedNotDefinedInSOC: hasBedWiseColumns, billedBedRaw: roomCategory || 'OPD' };
         }
 
-        const rawNorm = normalizeBedKey(roomCategory);
-        const cleanNorm = normalizeBedKey(cleanedRoom);
-        const simpleNorm = normalizeBedKey(typeof toSimpleRoom === 'function' ? toSimpleRoom(cleanedRoom || roomCategory || '') : '');
+        // Apply optional Unit Bed -> OT / Linked Bed override if explicitly configured for this unit
+        const effectiveRoom = mappedBedOverride || roomCategory;
+        const rawNorm = normalizeBedKey(effectiveRoom);
 
-        // Helper: safe whole-token containment (so "PRIVATE" doesn't match "SEMI PRIVATE", "DELUX" doesn't match "SUPER DELUXE", etc.)
-        const hasWholePhrase = (haystack, needle) => {
-            if (!haystack || !needle) return false;
-            if (haystack === needle) return true;
-            const paddedH = ' ' + haystack + ' ';
-            return paddedH.includes(' ' + needle + ' ');
-        };
-        const isUnsafeCrossTier = (patientBed, candidateKey) => {
-            if (candidateKey === 'PRIVATE' && patientBed.includes('SEMI')) return true;
-            if (candidateKey === 'SEMI' && !patientBed.includes('SEMI')) return true;
-            if (candidateKey.includes('SPECIAL') && !patientBed.includes('SPECIAL') && !patientBed.includes('SPL')) return true;
-            if (candidateKey.includes('PLATINUM') && !patientBed.includes('PLATINUM')) return true;
-            if (candidateKey.includes('PRESIDENTIAL') && !patientBed.includes('PRESIDENTIAL')) return true;
-            if (candidateKey.includes('MAHARAJA') && !patientBed.includes('MAHARAJA')) return true;
-            if (candidateKey.includes('APOLLO SUITE') && !patientBed.includes('APOLLO')) return true;
-            if (candidateKey.includes('SINDOORI') && !patientBed.includes('SINDOORI')) return true;
-            if (candidateKey.includes('SUPER DELUX') && !patientBed.includes('SUPER')) return true;
-            if (candidateKey.includes('BARIATRIC') && !patientBed.includes('BARIATRIC')) return true;
-            return false;
-        };
-
-        // 1. Direct exact normalized key match (checks exact patient roomCategory FIRST before cleanedRoom!)
-        for (const candidate of [rawNorm, cleanNorm, simpleNorm]) {
-            if (candidate && normRates[candidate] !== undefined) {
-                return { rate: normRates[candidate], matchedBed: origKeyByNorm[candidate] };
-            }
+        // 1. STRICT EXACT BED NAME MATCH (checks ONLY exact normalized billed bed name — NEVER collapses Standard-ICU -> ICU or Onco Daycare <-> Daycare!)
+        if (rawNorm && normRates[rawNorm] !== undefined) {
+            return {
+                rate: normRates[rawNorm],
+                matchedBed: origKeyByNorm[rawNorm],
+                matchTier: mappedBedOverride ? 'UNIT_BED_MAP' : 'EXACT'
+            };
         }
 
-        // 2. Match via Configured Bed Category Aliases (Strict Tiered Specificity: Exact > Patient-contains-Alias (longest) > Alias-contains-Patient (SHORTEST, never luxury upgrade!))
-        const bedCats = (typeof window.getApolloBedCategories === 'function') ? window.getApolloBedCategories() : DEFAULT_APOLLO_BED_CATEGORIES;
-        const searchStr = rawNorm || cleanNorm || simpleNorm;
-        const lookupCatRate = (cat) => {
-            const catLabelNorm = normalizeBedKey(cat.label);
-            const allAliases = [catLabelNorm, ...(cat.aliases || []).map(a => normalizeBedKey(a))].filter(Boolean);
-            if (normRates[catLabelNorm] !== undefined) {
-                return { rate: normRates[catLabelNorm], matchedBed: origKeyByNorm[catLabelNorm] };
-            }
-            for (const al of allAliases) {
-                if (normRates[al] !== undefined) {
-                    return { rate: normRates[al], matchedBed: origKeyByNorm[al] };
+        // 2. If SOC item has bed-wise columns, DO NOT fall back to nearby beds, canonicalField, standard_rate, or lowest rate!
+        if (hasBedWiseColumns) {
+            if (!rawNorm) {
+                // Bill row genuinely has NO room/bed category at all -> allow flat base if present, else flag unmapped
+                if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) {
+                    return { rate: item.standard_rate, matchedBed: 'Standard Rate (No Bed on Bill)', matchTier: 'FLAT_NO_BILL_BED' };
                 }
             }
-            if (cat.canonicalField && typeof item[cat.canonicalField] === 'number' && !isNaN(item[cat.canonicalField])) {
-                return { rate: item[cat.canonicalField], matchedBed: cat.label };
-            }
-            return null;
-        };
-
-        if (searchStr) {
-            let exactMatch = null;
-            let containedMatch = null, containedBestLen = 0;
-            let supersetMatch = null, supersetShortestLen = Infinity;
-
-            for (const cat of bedCats) {
-                const catLabelNorm = normalizeBedKey(cat.label);
-                const allAliases = [catLabelNorm, ...(cat.aliases || []).map(a => normalizeBedKey(a))].filter(Boolean);
-                let matchedTier = 0, matchedMetric = 0;
-
-                for (const alias of allAliases) {
-                    if (!alias || alias.length < 2) continue;
-                    if (searchStr === alias) {
-                        matchedTier = 3; matchedMetric = alias.length; break;
-                    }
-                    if (!isUnsafeCrossTier(searchStr, alias) && hasWholePhrase(searchStr, alias)) {
-                        if (matchedTier < 2 || (matchedTier === 2 && alias.length > matchedMetric)) {
-                            matchedTier = 2; matchedMetric = alias.length;
-                        }
-                    } else if (!isUnsafeCrossTier(searchStr, alias) && hasWholePhrase(alias, searchStr)) {
-                        if (matchedTier < 1 || (matchedTier === 1 && alias.length < matchedMetric)) {
-                            matchedTier = 1; matchedMetric = alias.length;
-                        }
-                    }
-                }
-                if (matchedTier === 0) continue;
-                const foundRate = lookupCatRate(cat);
-                if (!foundRate) continue;
-
-                if (matchedTier === 3) {
-                    exactMatch = foundRate; break;
-                } else if (matchedTier === 2 && matchedMetric > containedBestLen) {
-                    containedBestLen = matchedMetric;
-                    containedMatch = foundRate;
-                } else if (matchedTier === 1 && matchedMetric < supersetShortestLen) {
-                    supersetShortestLen = matchedMetric;
-                    supersetMatch = foundRate;
-                }
-            }
-            if (exactMatch) return exactMatch;
-            if (containedMatch) return containedMatch;
-            if (supersetMatch) return supersetMatch;
+            return {
+                rate: null,
+                matchedBed: null,
+                bedNotDefinedInSOC: true,
+                billedBedRaw: String(effectiveRoom || '').trim() || '(Blank Bed)',
+                availableBeds: Array.from(new Set(Object.values(origKeyByNorm))).slice(0, 10)
+            };
         }
 
-        // 3. Direct ICU / Critical Care family priority fallback (ensures ICU ALWAYS picks ICU rate when present!)
-        const isICUFamily = /\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|INTENSIVE|CRITICAL\s*CARE|CORONARY|NEONATAL|PEDIATRIC\s*ICU|STEP\s*DOWN|CTVS\s*ICU|NEURO\s*ICU/i.test(searchStr);
-        if (isICUFamily) {
-            for (const icuPref of ['ICU', 'CCU', 'ICCU', 'HDU', 'NICU', 'PICU', 'MICU', 'SICU', 'SDU']) {
-                if (normRates[icuPref] !== undefined) return { rate: normRates[icuPref], matchedBed: origKeyByNorm[icuPref] };
-            }
-            for (const nk in normRates) {
-                if (/\b(ICU|ICCU|CCU|MICU|SICU|NICU|PICU|HDU|SDU|KTU)\b|CRITICAL|INTENSIVE/i.test(nk)) {
-                    return { rate: normRates[nk], matchedBed: origKeyByNorm[nk] };
-                }
-            }
-            if (typeof item.icu === 'number' && !isNaN(item.icu)) {
-                return { rate: item.icu, matchedBed: 'ICU' };
-            }
+        // 3. Flat-rate SOC item (item has NO bed-wise columns at all — only standard_rate / rate)
+        if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) {
+            return { rate: item.standard_rate, matchedBed: 'Standard Rate (Flat)', matchTier: 'FLAT_BASE' };
         }
-
-        // 4. Whole-phrase match across dynamically uploaded bed keys in item.rates (Patient-contains-Key longest > Key-contains-Patient SHORTEST; blocks cross-tier luxury jumps!)
-        if (searchStr) {
-            let bestContainedKey = null, bestContainedLen = 0;
-            let bestSupersetKey = null, bestSupersetShortestLen = Infinity;
-            for (const nk in normRates) {
-                if (nk.length < 2 || isUnsafeCrossTier(searchStr, nk)) continue;
-                if (hasWholePhrase(searchStr, nk)) {
-                    if (nk.length > bestContainedLen) { bestContainedLen = nk.length; bestContainedKey = nk; }
-                } else if (hasWholePhrase(nk, searchStr)) {
-                    if (nk.length < bestSupersetShortestLen) { bestSupersetShortestLen = nk.length; bestSupersetKey = nk; }
-                }
-            }
-            if (bestContainedKey) return { rate: normRates[bestContainedKey], matchedBed: origKeyByNorm[bestContainedKey] };
-            if (bestSupersetKey) return { rate: normRates[bestSupersetKey], matchedBed: origKeyByNorm[bestSupersetKey] };
+        if (typeof item.rate === 'number' && !isNaN(item.rate)) {
+            return { rate: item.rate, matchedBed: 'Base Rate (Flat)', matchTier: 'FLAT_BASE' };
         }
-
-        // 5. Canonical ward family fallbacks (checks matching tier keys in normRates + canonical fields)
-        const pickFromNorm = (keys) => {
-            for (const k of keys) {
-                if (normRates[k] !== undefined) return { rate: normRates[k], matchedBed: origKeyByNorm[k] };
-            }
-            return null;
-        };
-        if (searchStr.includes('SUITE')) {
-            const r = pickFromNorm(searchStr.includes('APOLLO') ? ['APOLLO SUITE', 'SUITE', 'SUITE ROOM'] : ['SUITE', 'SUITE ROOM', 'APOLLO SUITE']);
-            if (r) return r;
-            if (typeof item.suite === 'number') return { rate: item.suite, matchedBed: 'Suite' };
-        }
-        if (searchStr.includes('EXECUTIVE') || searchStr.includes('DELUX')) {
-            const r = pickFromNorm(searchStr.includes('EXECUTIVE') ? ['EXECUTIVE ROOM', 'EXECUTIVE', 'SINGLE ROOM', 'DELUX', 'DELUXE'] : ['DELUX', 'DELUXE', 'DELUXE ROOM', 'DELUX SINDOORI BLOCK', 'EXECUTIVE ROOM']);
-            if (r) return r;
-            if (typeof item.executive === 'number') return { rate: item.executive, matchedBed: 'Executive/Deluxe' };
-        }
-        if (searchStr.includes('SEMI') || searchStr.includes('2 SHARING') || searchStr.includes('TWIN') || searchStr.includes('DOUBLE')) {
-            const r = pickFromNorm(['SEMI PRIVATE', 'SEMIPRIVATE', 'SPECIAL SEMI PRIVATE', '2 SHARING', 'TWIN']);
-            if (r) return r;
-            if (typeof item.sharing_2 === 'number') return { rate: item.sharing_2, matchedBed: 'Semi Private' };
-        }
-        if (searchStr.includes('SINGLE') || searchStr.includes('PRIVATE') || searchStr.includes('CABIN')) {
-            const r = pickFromNorm(['SINGLE ROOM', 'SINGLE PRIVATE', 'PRIVATE', 'PRIVATE ROOM', 'EXECUTIVE ROOM']);
-            if (r) return r;
-            if (typeof item.single === 'number') return { rate: item.single, matchedBed: 'Single Private' };
-        }
-        if (searchStr.includes('GENERAL') || searchStr.includes('4 SHARING') || searchStr.includes('GW') || searchStr.includes('STANDARD') || searchStr.includes('EMERGENCY') || searchStr.includes('WARD')) {
-            const r = pickFromNorm(['STANDARD BED', 'STANDARD', 'STANDARD WARD', 'GENERAL WARD', 'EMERGENCY', 'GW', '4 SHARING']);
-            if (r) return r;
-            if (typeof item.sharing_4 === 'number') return { rate: item.sharing_4, matchedBed: 'General Ward' };
-        }
-
-        // 6. Safe Base / Standard rate fallback (NEVER silently jump to alphabetical index 0 like "APOLLO SUITE"!)
-        if (typeof item.standard_rate === 'number' && !isNaN(item.standard_rate)) return { rate: item.standard_rate, matchedBed: 'Standard Rate' };
-        if (typeof item.rate === 'number' && !isNaN(item.rate)) return { rate: item.rate, matchedBed: 'Base Rate' };
-        const safeBase = pickFromNorm(['STANDARD', 'STANDARD BED', 'STANDARD WARD', 'GENERAL WARD', 'EMERGENCY', 'SINGLE ROOM', 'SEMI PRIVATE', 'ICU']);
-        if (safeBase) return { rate: safeBase.rate, matchedBed: `${safeBase.matchedBed} [Fallback]` };
-        if (typeof item.sharing_4 === 'number' && !isNaN(item.sharing_4)) return { rate: item.sharing_4, matchedBed: 'General Ward [Fallback]' };
-        if (typeof item.single === 'number' && !isNaN(item.single)) return { rate: item.single, matchedBed: 'Single Private [Fallback]' };
-        if (typeof item.icu === 'number' && !isNaN(item.icu)) return { rate: item.icu, matchedBed: 'ICU [Fallback]' };
-        if (typeof item.opd_rate === 'number' && !isNaN(item.opd_rate)) return { rate: item.opd_rate, matchedBed: 'OPD [Fallback]' };
-        // Final deterministic fallback: pick the LOWEST non-zero rate rather than extreme luxury Suite!
-        let minKey = null, minVal = Infinity;
-        for (const nk in normRates) {
-            if (normRates[nk] > 0 && normRates[nk] < minVal) { minVal = normRates[nk]; minKey = nk; }
-        }
-        if (minKey) return { rate: normRates[minKey], matchedBed: `${origKeyByNorm[minKey]} [Fallback]` };
-        const firstAny = Object.keys(normRates)[0];
-        if (firstAny) return { rate: normRates[firstAny], matchedBed: origKeyByNorm[firstAny] };
 
         return { rate: null, matchedBed: null };
     }
@@ -5349,9 +5992,9 @@
                     } else if (deptLower.includes('pharmacy') || nameUpper.includes('HSN:') || nameUpper.includes('PHARMACY') || deptLower.includes('drug')) {
                         r.status = "Ignored (Pharmacy)";
                         r.explanation = "Pharmacy services are excluded from checking.";
-                    } else if (rateTypeLower.includes('inside package') || nameUpper.includes('INSIDE PACKAGE') || nameUpper.includes('PACKAGE') || nameUpper.includes('(GIPSA)') || nameUpper.includes('(STAR HEALTH)') || nameUpper.includes('-STAR HEALTH') || nameUpper.includes('TONSILLECTOMY') || nameUpper.includes('LSCS')) {
+                    } else if (isInsidePackageType(r.rateType)) {
                         r.status = "Ignored (Inside Package)";
-                        r.explanation = "Package items are bundled; ignore rate checks.";
+                        r.explanation = "Excluded strictly via bill 'Type' column = Inside Package.";
                     } else {
                         r.status = "Ignored (editable)";
                         r.explanation = "Editable rate item; ignore checks.";
@@ -5450,8 +6093,11 @@
             ? normalizeServiceTypeKey(serviceTypeName)
             : String(serviceTypeName || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-        // 0. Explicit ServiceTypeName priority (MedMantra authoritative category — prevents "Pulmonary Function Lab" from misclassifying "Non Invasive Procedure" as Investigations, and ensures Cardiology ECG/ECHO & Blood Bank Cross Matching with ServiceTypeName="Investigations" get Investigations discount!)
+        // 0. Explicit ServiceTypeName priority (MedMantra authoritative category — NEVER falls through into dept/name heuristics when ServiceTypeName is populated!)
         if (stNorm) {
+            if (stNorm.includes('outsourc')) {
+                return "Outsourced";
+            }
             if (stNorm === 'investigations' || stNorm === 'investigation' || stNorm === 'profile' || stNorm === 'diagnostics' || stNorm === 'laboratory' || stNorm === 'pathology') {
                 return "Lab";
             }
@@ -5473,9 +6119,12 @@
             if (stNorm === 'emergency services' || stNorm === 'emergency') {
                 return "Emergency";
             }
-            if (stNorm === 'equipment' || stNorm === 'medical equipment' || stNorm === 'physiotherapy' || stNorm === 'nursing and hospitals utilities' || stNorm === 'nursing charges' || stNorm === 'registration' || stNorm === 'vaccination' || stNorm === 'cssd' || stNorm === 'assessment service' || stNorm === 'medical administration' || stNorm === 'medical services' || stNorm === 'nutritional and functional assessment charges' || stNorm === 'blood bank' || stNorm === 'dialysis') {
-                return "Others";
-            }
+            return "Others";
+        }
+
+        // 0b. Outsourced guard even when ServiceTypeName is absent
+        if (dLower.includes('outsourc') || nUpper.includes('OUTSOURC')) {
+            return "Outsourced";
         }
 
         // 1. Consumables / Materials
@@ -5554,20 +6203,22 @@
         if (serviceCat === "Room") return getVal('disc-room');
         if (serviceCat === "Lab") return getVal('disc-investigations');
         if (serviceCat === "Radiology") return getVal('disc-investigations');
+        if (serviceCat === "Outsourced") return getVal('disc-outsourced-inv');
         if (serviceCat === "Consultations") return getVal('disc-consultations');
         if (serviceCat === "Procedures") return getVal('disc-procedures');
         return 0;
     }
     window.getManualDiscountForCategory = getManualDiscountForCategory;
 
-    function parseAgreementDiscountForCategory(ag, deptLower, nameUpper) {
+    function parseAgreementDiscountForCategory(ag, deptLower, nameUpper, serviceTypeName = '') {
         if (!ag) return 0;
+        const serviceCat = getDiscountCategory(deptLower, nameUpper, null, serviceTypeName);
+        if (serviceCat === "Outsourced") return 0;
         const isKolkata = (ag.locations && ag.locations.includes("Kolkata")) || (ag.tariffMapped && ag.tariffMapped.toUpperCase().includes("KOLKATA"));
         if (isKolkata) {
             if (deptLower.includes("health check") || deptLower.includes("ahc") || nameUpper.includes("HEALTH CHECK") || nameUpper.includes("AHC") || deptLower.includes("package")) {
                 return 20;
             }
-            const serviceCat = getDiscountCategory(deptLower, nameUpper);
             if (
                 serviceCat === "Room" || 
                 serviceCat === "Procedures" || 
@@ -5576,7 +6227,7 @@
                 deptLower.includes("nursing") ||
                 deptLower.includes("room rent") ||
                 deptLower.includes("operation theatre") ||
-                deptLower.includes("investigation")
+                (!String(serviceTypeName || '').trim() && deptLower.includes("investigation") && !deptLower.includes("outsourc"))
             ) {
                 return 12;
             }
@@ -5585,7 +6236,6 @@
 
         if (!ag.discountAgreed) return 0;
         const discStr = ag.discountAgreed.toUpperCase();
-        const serviceCat = getDiscountCategory(deptLower, nameUpper);
         
         if (serviceCat === "Room") {
             if (discStr.includes("BED") || discStr.includes("ROOM") || discStr.includes("NURS")) {
@@ -6362,29 +7012,38 @@
         let tempRowsMap = {};
 
         try {
-            // Header search dictionary supporting all variations across Apollo, Excelcare, Hyderabad, and TPAs
+            // Header search dictionary supporting all 32 Revised ERA IP columns + legacy Apollo/Excelcare/TPA formats
             const headerDict = {
+                locationid: ['locationid', 'location_id', 'unitid', 'hospitalid'],
+                requestno: ['requestnonew', 'request_no_new', 'requestno', 'request_no', 'orderno', 'requisitionno', 'surgeryno'],
                 serviceid: ['serviceid', 'servicecode', 'code', 'codeid', 'itemcode', 'itemno', 'testid', 'testcode', 'procid', 'proccode', 'procedurecode', 'chargecode', 'tariffcode', 'activitycode', 'billingcode', 'hsncode', 'cptcode', 'servcode', 'service_id', 'item_code'],
+                serviceidraw: ['serviceidraw', 'service_id_raw', 'rawserviceid'],
                 servicename: ['servicename', 'servicedescription', 'description', 'service', 'particulars', 'particular', 'itemname', 'itemdescription', 'item', 'testname', 'testdescription', 'procedurename', 'proceduredescription', 'procedure', 'chargename', 'chargeitem', 'investigation', 'investigationname', 'details', 'activity', 'service_name', 'item_desc', 'procedure_name'],
                 servicetypename: ['servicetypename', 'service_type_name', 'servicetype', 'service_type', 'servicecategorytype', 'service_category_type', 'servicecategory', 'service_category', 'billinghead', 'chargehead', 'chargegroup', 'majorhead'],
                 rate: ['individualrate', 'billedrate', 'billedrates', 'rate', 'amount', 'charges', 'charge', 'price', 'unitrate', 'totalvalue', 'totalamount', 'netamount', 'grossamount', 'cost', 'total', 'billedamount', 'claimedamount', 'itemrate', 'unitprice', 'fee', 'rate_amt', 'grossrate'],
+                totalvalue: ['totalvalue', 'total_value', 'netvalue', 'linevalue', 'netamount', 'totalamount'],
+                reftariff: ['reftariff', 'ref_tariff', 'hisreftariff'],
+                discountamount: ['discountamount', 'discount_amount', 'discamt', 'disc_amt', 'concession', 'concessionamount'],
                 patient: ['patientname', 'patientname(ip)', 'patient', 'name', 'ptname', 'patient_name', 'beneficiaryname', 'membername', 'insuredname', 'customername'],
                 ipno: ['ipno', 'ipnumber', 'ip', 'admissionno', 'uhid', 'oppno', 'opno', 'regno', 'registrationno', 'caseno', 'mrno', 'ipdno', 'opdno', 'claimno', 'claimid', 'ip_no', 'uhid_no', 'ip_number'],
                 billno: ['billno', 'billnumber', 'bill', 'invoice', 'invoiceno', 'invoicenumber', 'bill_no', 'receiptno', 'voucher', 'voucherno', 'bill_number'],
                 dept: ['dept', 'department', 'deptname', 'specialty', 'speciality', 'section', 'costcentre', 'dept_name'],
                 category: ['categoryname', 'category', 'roomcategory', 'roomtype', 'room', 'ward', 'bedcategory', 'bedtype', 'class', 'wardname'],
-                customer: ['customer', 'customertype', 'payer', 'sponsor', 'insurance', 'tpa', 'company', 'corporate', 'payername', 'tpaname'],
+                customer: ['customer', 'payer', 'sponsor', 'insurance', 'tpa', 'company', 'corporate', 'payername', 'tpaname'],
+                customertype: ['customertype', 'customer_type'],
+                payabletype: ['payabletype', 'payable_type'],
+                bedsideflag: ['bedsideflag', 'bedside_flag', 'bedside'],
                 doctor: ['primarydoctor', 'doctor', 'physician', 'docname', 'doctorid', 'doctorname', 'consultant', 'surgeon', 'treatingdoctor'],
                 quantity: ['quantity', 'qty', 'billedqty', 'units', 'vol', 'count', 'noofdays', 'quantity_billed'],
                 duration: ['duration', 'usageduration', 'usageunits', 'usage', 'minutes', 'mins', 'totalminutes', 'ottime', 'otduration', 'elapsedtime', 'hours', 'hrs', 'days'],
-                template: ['templatename', 'tarifftemplate', 'template'],
-                type: ['rateclause', 'type', 'billingtype', 'packagetype'],
+                template: ['templatetariffname', 'template_tariff_name', 'templatename', 'tarifftemplate', 'template'],
+                type: ['type', 'rateclause', 'billingtype', 'packagetype'],
                 agreement: ['agreementname', 'agreement', 'contractname', 'contract'],
                 servicedate: ['servicedate', 'service_date', 'billdate', 'bill_date', 'transdate', 'transactiondate'],
                 startdate: ['otstart', 'otstarttime', 'otstartdate', 'surgerystart', 'otdatefrom', 'datefrom', 'starttime', 'startdate', 'start_date', 'start', 'fromdate', 'from'],
                 enddate: ['otend', 'otendtime', 'otenddate', 'surgeryend', 'otdateto', 'dateto', 'endtime', 'enddate', 'end_date', 'end', 'todate', 'to'],
-                ratePreDiscount: ['grosstariffbilled', 'grossbilled', 'grosstariff', 'grossrate', 'billedrateprediscount', 'rateprediscount', 'prediscount'],
-                manualTariff: ['expectedrate', 'expectedtariff', 'expected', 'tariffrate', 'tariff', 'socrate'],
+                ratePreDiscount: ['grosstariffbilled', 'grossbilled', 'grosstariff', 'grossrate', 'grossamount', 'grossvalue', 'actualamount', 'billamount', 'billedrateprediscount', 'rateprediscount', 'prediscount'],
+                manualTariff: ['expectedrate', 'expectedtariff', 'expected', 'tariffrate', 'socrate'],
                 manualDiscount: ['discount%', 'discountpercent', 'discountapplied', 'discount'],
                 manualRemarks: ['remarks', 'userremarks', 'comments', 'remark'],
                 matchedServiceCode: ['matchedservicecode', 'matchedservice', 'matchedcode'],
@@ -6632,12 +7291,13 @@
                 
                 uploadedFilesRowsMap[file.name] = { rows: rows, headerRowIdx: headerRowIdx, colMapping: colMapping };
 
-                const getMappedColIndex = (catName) => {
+                const getMappedColIndex = (catName, exactOnly = false) => {
                     const keysList = headerDict[catName] || [];
                     for (let key of keysList) {
                         const cleanKey = key.replace(/[\s_\-\(\)\.\#\/]/g, '');
                         if (colMapping[cleanKey] !== undefined) return colMapping[cleanKey];
                     }
+                    if (exactOnly) return -1;
                     for (let cleanHeader in colMapping) {
                         if (!cleanHeader || cleanHeader.length < 3 || /^\d+$/.test(cleanHeader)) continue;
                         for (let key of keysList) {
@@ -6652,17 +7312,26 @@
                 };
 
                 const colIdx = {
+                    locationid: getMappedColIndex('locationid', true),
+                    requestno: getMappedColIndex('requestno', true),
                     patient: getMappedColIndex('patient'),
                     ipno: getMappedColIndex('ipno'),
                     billno: getMappedColIndex('billno'),
-                    type: getMappedColIndex('type'), 
+                    type: getMappedColIndex('type', true),
                     category: getMappedColIndex('category'), 
                     serviceid: getMappedColIndex('serviceid'),
+                    serviceidraw: getMappedColIndex('serviceidraw', true),
                     servicename: getMappedColIndex('servicename'),
                     servicetypename: getMappedColIndex('servicetypename'),
                     dept: getMappedColIndex('dept'),
                     rate: getMappedColIndex('rate'),
+                    totalvalue: getMappedColIndex('totalvalue', true),
+                    reftariff: getMappedColIndex('reftariff', true),
+                    discountamount: getMappedColIndex('discountamount', true),
                     customer: getMappedColIndex('customer'),
+                    customertype: getMappedColIndex('customertype', true),
+                    payabletype: getMappedColIndex('payabletype', true),
+                    bedsideflag: getMappedColIndex('bedsideflag', true),
                     agreement: getMappedColIndex('agreement'),
                     doctor: getMappedColIndex('doctor'),
                     template: getMappedColIndex('template'),
@@ -6807,11 +7476,11 @@
                         return undefined;
                     };
 
-                    const idxDiscount = getReuploadColIndex(['discount%', 'discountpercent', 'discountapplied', 'discount']);
+                    const idxDiscount = getReuploadColIndex(['auditdiscount%', 'auditdiscountpercent', 'discountapplied', 'discount%', 'discountpercent', 'discount']);
                     const idxExpected = getReuploadColIndex(['expectedrate', 'expectedtariff', 'expected']);
                     const idxRemarks = getReuploadColIndex(['remarks', 'userremarks', 'comments', 'remark']);
                     const idxSocRate = getReuploadColIndex(['socrate']);
-                    const idxTariffRate = getReuploadColIndex(['tariffrate', 'tariff']);
+                    const idxTariffRate = getReuploadColIndex(['audittariffrate', 'tariffrate']);
                     const idxVariance = getReuploadColIndex(['variance']);
                     const idxVariancePercent = getReuploadColIndex(['variance%', 'variancepercent']);
                     const idxAuditStatus = getReuploadColIndex(['auditstatus', 'status']);
@@ -7380,6 +8049,17 @@
             }
         } catch(e) {}
 
+        // Hoist customer rate overrides & active unit billing rules ONCE outside the row loop (prevents 50,000x JSON.parse lag!)
+        let hoistedOverridesDb = null;
+        try {
+            const rawOvr = localStorage.getItem('brc_v2_customer_rate_overrides');
+            if (rawOvr) hoistedOverridesDb = JSON.parse(rawOvr);
+        } catch (e) {}
+        const hoistedActiveUnitRules = (typeof window.getUnitBillingRules === 'function') ? window.getUnitBillingRules(activeBU) : { unit_code: canonicalizeUnitCode(activeBU), pct_rules: [], bed_ot_map: [] };
+        const hoistedUnitRulesByLoc = {};
+        if (typeof window.updateAuditUnitRulesBanner === 'function') window.updateAuditUnitRulesBanner(activeBU);
+        const hoistedFallbackChainCache = {};
+
         // Process all raw billing rows
         if (auditedRows.length === 0) {
             rawBillData.forEach(item => {
@@ -7399,8 +8079,12 @@
                 }
             }
 
-            const serviceIdRaw = String(rowToUse[colIdxToUse.serviceid] || '').trim();
-            const serviceId = serviceIdRaw
+            const locationId = (colIdxToUse.locationid !== undefined && colIdxToUse.locationid !== -1 && rowToUse[colIdxToUse.locationid] !== undefined) ? String(rowToUse[colIdxToUse.locationid] || '').trim().replace(/\.0+$/, '') : '';
+            const requestNo = (colIdxToUse.requestno !== undefined && colIdxToUse.requestno !== -1 && rowToUse[colIdxToUse.requestno] !== undefined) ? String(rowToUse[colIdxToUse.requestno] || '').trim() : '';
+            const rawPrimaryId = (colIdxToUse.serviceid !== undefined && colIdxToUse.serviceid !== -1 && rowToUse[colIdxToUse.serviceid] !== undefined) ? String(rowToUse[colIdxToUse.serviceid] || '').trim() : '';
+            const serviceIdRawNum = (colIdxToUse.serviceidraw !== undefined && colIdxToUse.serviceidraw !== -1 && rowToUse[colIdxToUse.serviceidraw] !== undefined) ? String(rowToUse[colIdxToUse.serviceidraw] || '').trim() : '';
+            const serviceIdRaw = rawPrimaryId || serviceIdRawNum;
+            const serviceId = (serviceIdRawNum || serviceIdRaw)
                 .replace(/^[#\s]*[a-zA-Z]*-?\s*/, '')
                 .replace(/\.0+$/, '')
                 .trim();
@@ -7412,13 +8096,21 @@
             const ipNo = String(rowToUse[colIdxToUse.ipno] || '').trim();
             const billNo = String(rowToUse[colIdxToUse.billno] || '').trim();
             const dept = String(rowToUse[colIdxToUse.dept] || '').trim();
-            const rateType = String(rowToUse[colIdxToUse.type] || '').trim(); 
+            const rateType = (colIdxToUse.type !== undefined && colIdxToUse.type !== -1 && rowToUse[colIdxToUse.type] !== undefined) ? String(rowToUse[colIdxToUse.type] || '').trim() : '';
             const roomCategory = String(rowToUse[colIdxToUse.category] || '').trim();
             const customer = String(rowToUse[colIdxToUse.customer] || '').trim();
+            const customerType = (colIdxToUse.customertype !== undefined && colIdxToUse.customertype !== -1 && rowToUse[colIdxToUse.customertype] !== undefined) ? String(rowToUse[colIdxToUse.customertype] || '').trim() : '';
+            const payableType = (colIdxToUse.payabletype !== undefined && colIdxToUse.payabletype !== -1 && rowToUse[colIdxToUse.payabletype] !== undefined) ? String(rowToUse[colIdxToUse.payabletype] || '').trim() : '';
+            const templateTariffName = (colIdxToUse.template !== undefined && colIdxToUse.template !== -1 && rowToUse[colIdxToUse.template] !== undefined) ? String(rowToUse[colIdxToUse.template] || '').trim() : '';
+            const bedsideFlagRaw = (colIdxToUse.bedsideflag !== undefined && colIdxToUse.bedsideflag !== -1 && rowToUse[colIdxToUse.bedsideflag] !== undefined) ? String(rowToUse[colIdxToUse.bedsideflag] || '').trim() : '';
             const doctor = String(rowToUse[colIdxToUse.doctor] || '').trim();
             const agreementName = colIdxToUse.agreement !== undefined && colIdxToUse.agreement !== -1 && rowToUse[colIdxToUse.agreement] !== undefined ? String(rowToUse[colIdxToUse.agreement] || '').trim() : '';
             const billedRate = Number(rowToUse[colIdxToUse.rate]) || 0;
-            const billedRatePreDiscount = colIdxToUse.ratePreDiscount !== undefined && rowToUse[colIdxToUse.ratePreDiscount] !== undefined ? (Number(rowToUse[colIdxToUse.ratePreDiscount]) || billedRate) : billedRate;
+            const totalValueCol = (colIdxToUse.totalvalue !== undefined && colIdxToUse.totalvalue !== -1 && rowToUse[colIdxToUse.totalvalue] !== undefined && rowToUse[colIdxToUse.totalvalue] !== '') ? (Number(rowToUse[colIdxToUse.totalvalue]) || 0) : null;
+            const refTariffCol = (colIdxToUse.reftariff !== undefined && colIdxToUse.reftariff !== -1 && rowToUse[colIdxToUse.reftariff] !== undefined && rowToUse[colIdxToUse.reftariff] !== '') ? parseNumberCell(rowToUse[colIdxToUse.reftariff]) : null;
+            const discAmountCol = (colIdxToUse.discountamount !== undefined && colIdxToUse.discountamount !== -1 && rowToUse[colIdxToUse.discountamount] !== undefined && rowToUse[colIdxToUse.discountamount] !== '') ? (Number(rowToUse[colIdxToUse.discountamount]) || 0) : 0;
+            const rawPreDiscVal = (colIdxToUse.ratePreDiscount !== undefined && colIdxToUse.ratePreDiscount !== -1 && rowToUse[colIdxToUse.ratePreDiscount] !== undefined && rowToUse[colIdxToUse.ratePreDiscount] !== '') ? Number(rowToUse[colIdxToUse.ratePreDiscount]) : NaN;
+            const billedRatePreDiscount = !isNaN(rawPreDiscVal) ? rawPreDiscVal : (discAmountCol > 0 ? (billedRate + discAmountCol) : billedRate);
             const rawQtyVal = (colIdxToUse.quantity !== undefined && colIdxToUse.quantity !== -1 && rowToUse[colIdxToUse.quantity] !== undefined) ? rowToUse[colIdxToUse.quantity] : null;
             const rawDurationVal = (colIdxToUse.duration !== undefined && colIdxToUse.duration !== -1 && rowToUse[colIdxToUse.duration] !== undefined) ? rowToUse[colIdxToUse.duration] : null;
             const parsedQtyNum = (rawQtyVal !== null && rawQtyVal !== '') ? (Number(rawQtyVal) || parseSlotBoundNumber(rawQtyVal, 1)) : 1;
@@ -7470,13 +8162,31 @@
             let resolvedSlotLabel = "";
             let resolvedUsageDisplay = "";
             let matchedSocCategory = "";
+            let matchedSocBed = "";
+            let bedNotFoundInSOC = false;
+            let bedNotFoundDetail = "";
+            let strictMismatchDetail = "";
+            let discountCategoryApplied = "";
+            let rowUnitRules = hoistedActiveUnitRules;
+            if (locationId && MEDMANTRA_LOCATION_MAP[locationId]) {
+                if (!hoistedUnitRulesByLoc[locationId]) {
+                    hoistedUnitRulesByLoc[locationId] = window.getUnitBillingRules(MEDMANTRA_LOCATION_MAP[locationId], locationId);
+                }
+                rowUnitRules = hoistedUnitRulesByLoc[locationId];
+            }
+            const bedOtOverrideEntry = resolveUnitBedOTOverride(rowUnitRules, roomCategory, serviceTypeName, serviceName);
+            const mappedBedOverride = (bedOtOverrideEntry && bedOtOverrideEntry.mappedSocBed) ? bedOtOverrideEntry.mappedSocBed : null;
 
             const nameUpper = serviceName.toUpperCase();
             const deptLower = dept.toLowerCase();
 
-            // 1. Audit Exclusions Check
+            // 1. Audit Exclusions Check (Inside Package checked STRICTLY from 'Type' column FIRST, never ServiceName or ServiceTypeName!)
             const excludedByServiceType = (typeof isServiceTypeExcluded === 'function') ? isServiceTypeExcluded(serviceTypeName, dept, null) : null;
-            if (excludedByServiceType) {
+            if (excludePackage && isInsidePackageType(rateType)) {
+                status = "Ignored (Inside Package)";
+                explanation = "[EXCL:TYPE_INSIDE_PACKAGE] Excluded strictly via bill 'Type' column = Inside Package.";
+                isIgnored = true;
+            } else if (excludedByServiceType) {
                 status = "Ignored (Excluded Service Type)";
                 explanation = `Service Type "${excludedByServiceType}" is excluded from checking.`;
                 isIgnored = true;
@@ -7501,19 +8211,6 @@
                 status = "Ignored (Pharmacy)";
                 explanation = "Pharmacy services are excluded from checking.";
                 isIgnored = true;
-            } else if (excludePackage && (
-                rateType.toLowerCase().includes('inside package') || 
-                nameUpper.includes('INSIDE PACKAGE') || 
-                nameUpper.includes('PACKAGE') || 
-                nameUpper.includes('(GIPSA)') || 
-                nameUpper.includes('(STAR HEALTH)') || 
-                nameUpper.includes('-STAR HEALTH') ||
-                nameUpper.includes('TONSILLECTOMY') ||
-                nameUpper.includes('LSCS')
-            )) {
-                status = "Ignored (Inside Package)";
-                explanation = "Package items are bundled; ignore rate checks.";
-                isIgnored = true;
             } else if (nameUpper.includes('EDITABLE') || nameUpper.includes('VARIABLE') || nameUpper.includes('MANUAL')) {
                 status = "Ignored (editable)";
                 explanation = "Editable rate item; ignore checks.";
@@ -7523,26 +8220,18 @@
             // 2. Lookup Expected Rate
             let isOverriddenByLearning = false;
             if (!isIgnored) {
-                // Check for persistent learned overrides for this customer (scoped by unit)
+                // Check for persistent learned overrides for this customer (hoisted outside row loop; composite ID+ServiceType aware)
                 let learnedOverride = null;
-                try {
-                    const storedOverrides = localStorage.getItem('brc_v2_customer_rate_overrides');
-                    if (storedOverrides) {
-                        const overridesDb = JSON.parse(storedOverrides);
-                        const custKey = customer || 'General';
-                        const activeUnit = window.currentUserUnit || 'excelcare';
-                        
-                        // Check unit-scoped first
-                        if (overridesDb[activeUnit] && overridesDb[activeUnit][custKey] && overridesDb[activeUnit][custKey][serviceIdRaw]) {
-                            learnedOverride = overridesDb[activeUnit][custKey][serviceIdRaw];
-                        } 
-                        // Fallback to legacy global override if activeUnit structure doesn't exist
-                        else if (overridesDb[custKey] && overridesDb[custKey][serviceIdRaw]) {
-                            learnedOverride = overridesDb[custKey][serviceIdRaw];
-                        }
+                if (hoistedOverridesDb) {
+                    const custKey = customer || 'General';
+                    const activeUnit = canonicalizeUnitCode(activeBU || window.currentUserUnit || 'excelcare', locationId);
+                    const compOverrideKey = serviceTypeName ? `${serviceIdRaw}||${normalizeServiceTypeKey(serviceTypeName)}` : '';
+                    const unitCust = hoistedOverridesDb[activeUnit]?.[custKey] || hoistedOverridesDb[window.currentUserUnit || 'excelcare']?.[custKey];
+                    if (unitCust) {
+                        learnedOverride = (compOverrideKey && unitCust[compOverrideKey]) || unitCust[serviceIdRaw] || unitCust[serviceId] || null;
+                    } else if (hoistedOverridesDb[custKey]) {
+                        learnedOverride = (compOverrideKey && hoistedOverridesDb[custKey][compOverrideKey]) || hoistedOverridesDb[custKey][serviceIdRaw] || null;
                     }
-                } catch(e) {
-                    console.error("Error checking customer overrides:", e);
                 }
 
                 if (learnedOverride) {
@@ -7814,7 +8503,8 @@
 
                         // Check if active SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST!
                         const activeSlotMapCheck = (activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc);
-                        const activeSlotMatch = activeSlotMapCheck ? lookupTariffInMap(activeSlotMapCheck, serviceIdRaw, serviceId, unpaddedServiceId) : null;
+                        const activeSlotLookup = activeSlotMapCheck ? lookupTariffInMap(activeSlotMapCheck, serviceIdRaw, serviceId, unpaddedServiceId, serviceName, serviceTypeName, true) : null;
+                        const activeSlotMatch = (activeSlotLookup && !activeSlotLookup.__strictMismatch) ? activeSlotLookup : null;
                         if (activeSlotMatch && activeSlotMatch.category && !matchedSocCategory) matchedSocCategory = activeSlotMatch.category;
                         const hasExplicitActiveSlot = Boolean(activeSlotMatch && (
                             (Array.isArray(activeSlotMatch._slabs) && activeSlotMatch._slabs.length > 0) ||
@@ -7825,17 +8515,21 @@
                         if (hasExplicitActiveSlot) {
                             const slotRes = resolveSlotSlabForUsage(activeSlotMatch, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                             if (slotRes && slotRes.slab) {
-                                const dynRes = resolveDynamicSOCRate(slotRes.slab, isOpAudit, roomCategory, cleanedRoom);
+                                const dynRes = resolveDynamicSOCRate(slotRes.slab, isOpAudit, roomCategory, cleanedRoom, activeBU, mappedBedOverride);
                                 expectedTariff = dynRes.rate;
+                                matchedSocBed = dynRes.matchedBed || '';
                                 const loTxt = slotRes.slab.from_unit ?? 0;
                                 const hiTxt = slotRes.slab.to_unit ?? '∞';
                                 resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
                                 resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
                                 if (expectedTariff !== null) {
-                                    explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved rate ₹${expectedTariff} (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                    explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved rate ₹${expectedTariff} (${dynRes.matchedBed || roomCategory || 'Standard'}).`;
                                     if (slotRes.exceededMax) {
                                         explanation += ` [Note: Usage exceeded highest defined slot ${resolvedSlotLabel}]`;
                                     }
+                                } else if (dynRes && dynRes.bedNotDefinedInSOC) {
+                                    bedNotFoundInSOC = true;
+                                    bedNotFoundDetail = `[STRICT_BED_MISS] Service "${serviceName}" (${serviceIdRaw}) matched slot ${resolvedSlotLabel} in SOC, but billed Bed Category "${dynRes.billedBedRaw}" is not defined in SOC columns (Available: ${(dynRes.availableBeds || []).join(', ')}).`;
                                 }
                             }
                         } else if ((activeSOC === TARIFF_2021 || activeSOC === TARIFF_2021_IOCL) && (isDayCareItem || isTriageItem)) {
@@ -8063,12 +8757,19 @@
                             expectedTariff = VISIT_CHARGES[cleanedRoom] || VISIT_CHARGES[simpleRoom];
                             explanation += ` Resolved Visit Charge for ${cleanedRoom}.`;
                         } else {
-                            // Standard SOC lookup
-                            // Pass isKolkataHdfc so HDFC-tagged package entries are included
+                            // Standard SOC lookup (Strict Service ID + Strict ServiceName / ServiceTypeName verification!)
                             const resolvedSOCMap = (isUploadedOrDeployedSOC || isIsolatedUnit)
                                 ? ((activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
                                 : getActiveSOCMap(activeSOC, isKolkataHdfc);
-                            const match = lookupTariffInMap(resolvedSOCMap, serviceIdRaw, serviceId, unpaddedServiceId);
+                            const rawMatch = lookupTariffInMap(resolvedSOCMap, serviceIdRaw, serviceId, unpaddedServiceId, serviceName, serviceTypeName, true);
+                            let match = null;
+                            if (rawMatch && rawMatch.__strictMismatch) {
+                                strictMismatchDetail = rawMatch.reasonCode === 'STRICT_SERVICETYPE_MISMATCH'
+                                    ? `[STRICT_SERVICETYPE_MISMATCH] Code "${serviceIdRaw}" matched SOC ServiceType "${rawMatch.matchedSocType}" ≠ Bill ServiceType "${serviceTypeName}" → Not Found in Master.`
+                                    : `[STRICT_NAME_MISMATCH] Code "${serviceIdRaw}" matched SOC Name "${rawMatch.matchedSocName}" ≠ Bill ServiceName "${serviceName}" → Not Found in Master.`;
+                            } else {
+                                match = rawMatch;
+                            }
                             if (match) {
                                 if (resolvedSOCMap === mapKolkata || resolvedSOCMap === mapKolkataHdfc) {
                                     let normRoom = roomCategory ? roomCategory.toUpperCase().trim() : "";
@@ -8134,25 +8835,31 @@
                                         explanation += isOpAudit ? ` Resolved ${socLabel} OPD rate.` : ` Resolved ${socLabel} (${cleanedRoom || roomCategory || 'Standard'}) rate.`;
                                     }
                                 } else if (isUploadedOrDeployedSOC || isIsolatedUnit || match.is_soc_imported || (match.rates && typeof match.rates === 'object' && Object.keys(match.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
-                                    // Dynamic usage-period slot + multi-bed & ICU resolution
+                                    // Dynamic usage-period slot + STRICT multi-bed & ICU resolution
                                     if (match.category && !matchedSocCategory) matchedSocCategory = match.category;
                                     const slotRes = resolveSlotSlabForUsage(match, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                                     const targetRec = (slotRes && slotRes.slab) ? slotRes.slab : match;
-                                    const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom);
+                                    const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom, activeBU, mappedBedOverride);
                                     expectedTariff = dynRes.rate;
+                                    matchedSocBed = dynRes.matchedBed || '';
                                     if (expectedTariff !== null) {
                                         if (slotRes && slotRes.slab) {
                                             const loTxt = slotRes.slab.from_unit ?? 0;
                                             const hiTxt = slotRes.slab.to_unit ?? '∞';
                                             resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
                                             resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
-                                            explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved strict bed rate (${dynRes.matchedBed || roomCategory || 'Standard'}).`;
                                             if (slotRes.exceededMax) {
                                                 explanation += ` [Note: Usage exceeded max slot ${resolvedSlotLabel}]`;
                                             }
                                         } else {
-                                            explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                            explanation += mappedBedOverride
+                                                ? ` [BED→OT MAP: "${roomCategory}" → "${mappedBedOverride}"] Resolved rate (${dynRes.matchedBed}).`
+                                                : ` Resolved strict bed rate (${dynRes.matchedBed || roomCategory || 'Standard'}).`;
                                         }
+                                    } else if (dynRes && dynRes.bedNotDefinedInSOC) {
+                                        bedNotFoundInSOC = true;
+                                        bedNotFoundDetail = `[STRICT_BED_MISS] Service "${serviceName}" (${serviceIdRaw}) matched in SOC, but billed Bed Category "${dynRes.billedBedRaw}" is not defined in SOC columns (Available: ${(dynRes.availableBeds || []).join(', ')}).`;
                                     }
                                 } else {
                                     if (match.rates) {
@@ -8190,30 +8897,21 @@
                                 expectedTariff = null;
                             }
 
-                            // Try description match on activeSOC
-                            if (expectedTariff === null) {
-                                const cleanBillName = nameUpper.trim();
-                                let descMatches = activeSOC.filter(x => {
-                                    const nameVal = (x.name || '').toUpperCase().trim();
-                                    const aliasNameVal = (x.aliasName || '').toUpperCase().trim();
-                                    return nameVal === cleanBillName || (aliasNameVal && aliasNameVal === cleanBillName);
-                                });
-                                
-                                // Normalized description fallback for OP Audits (or general fallback)
-                                if (descMatches.length === 0) {
-                                    const normalizeDesc = str => str.replace(/[-\s_(),]+/g, ' ').replace(/\b(OP|IP|CASH|SUBHAM|CHRISTIANBASTI|APHC)\b/gi, '').trim().toUpperCase();
-                                    const normBillName = normalizeDesc(cleanBillName);
-                                    if (normBillName.length > 2) {
-                                        descMatches = activeSOC.filter(x => {
-                                            const nameVal = (x.name || '').toUpperCase();
-                                            const aliasNameVal = (x.aliasName || '').toUpperCase();
-                                            return normalizeDesc(nameVal) === normBillName || (aliasNameVal && normalizeDesc(aliasNameVal) === normBillName);
-                                        });
+                            // Strict canonical exact ServiceName match on activeSOC (O(1) indexed, NO fuzzy/token-stripping/cross-unit fallback!)
+                            if (expectedTariff === null && !bedNotFoundInSOC) {
+                                const strictBillName = normalizeStrictName(serviceName);
+                                let descMatches = [];
+                                if (strictBillName) {
+                                    if (resolvedSOCMap && resolvedSOCMap.__byStrictName) {
+                                        const indexed = resolvedSOCMap.__byStrictName[strictBillName] || [];
+                                        descMatches = indexed.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                    } else if (Array.isArray(activeSOC)) {
+                                        descMatches = activeSOC.filter(x => x && normalizeStrictName(x.name || '') === strictBillName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
                                     }
                                 }
 
                                 if (descMatches.length > 0) {
-                                    // If multiple description matches are usage-period slabs (FROM_UNIT / TO_UNIT), group them as _slabs!
+                                    strictMismatchDetail = '';
                                     const descHasSlabs = descMatches.some(x => (x.from_unit !== null && x.from_unit !== undefined && x.from_unit !== '') || (x.to_unit !== null && x.to_unit !== undefined && x.to_unit !== ''));
                                     const matchedItem = descHasSlabs ? { ...descMatches[0], _slabs: descMatches } : descMatches[0];
                                     if (matchedItem.category && !matchedSocCategory) matchedSocCategory = matchedItem.category;
@@ -8226,18 +8924,22 @@
                                     } else if (isUploadedOrDeployedSOC || isIsolatedUnit || matchedItem.is_soc_imported || descHasSlabs || (matchedItem.rates && typeof matchedItem.rates === 'object' && Object.keys(matchedItem.rates).length > 0 && activeSOC !== TARIFF_2021_IOCL)) {
                                         const slotRes = resolveSlotSlabForUsage(matchedItem, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                                         const targetRec = (slotRes && slotRes.slab) ? slotRes.slab : matchedItem;
-                                        const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom);
+                                        const dynRes = resolveDynamicSOCRate(targetRec, isOpAudit, roomCategory, cleanedRoom, activeBU, mappedBedOverride);
                                         expectedTariff = dynRes.rate;
+                                        matchedSocBed = dynRes.matchedBed || '';
                                         if (expectedTariff !== null) {
                                             if (slotRes && slotRes.slab) {
                                                 const loTxt = slotRes.slab.from_unit ?? 0;
                                                 const hiTxt = slotRes.slab.to_unit ?? '∞';
                                                 resolvedSlotLabel = `${loTxt}–${hiTxt} ${slotRes.uomCode}`;
                                                 resolvedUsageDisplay = `${slotRes.usageVal} ${slotRes.uomLabel} (${slotRes.usageSource})`;
-                                                explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                                explanation += ` [SLOT ${resolvedSlotLabel}] Usage: ${resolvedUsageDisplay} → Resolved strict bed rate (${dynRes.matchedBed || roomCategory || 'Standard'}).`;
                                             } else {
-                                                explanation += ` Resolved bed-specific rate (${dynRes.matchedBed || cleanedRoom || roomCategory || 'Standard'}).`;
+                                                explanation += ` Resolved strict bed rate (${dynRes.matchedBed || roomCategory || 'Standard'}).`;
                                             }
+                                        } else if (dynRes && dynRes.bedNotDefinedInSOC) {
+                                            bedNotFoundInSOC = true;
+                                            bedNotFoundDetail = `[STRICT_BED_MISS] Service "${serviceName}" matched in SOC by exact name, but billed Bed Category "${dynRes.billedBedRaw}" is not defined in SOC columns (Available: ${(dynRes.availableBeds || []).join(', ')}).`;
                                         }
                                     } else if (matchedItem.rates) {
                                         const mappedCat = mapIOCLRoomCategory(roomCategory, cleanedRoom);
@@ -8250,27 +8952,14 @@
                                     } else {
                                         expectedTariff = (activeSOC === TARIFF_DATA) ? (isGipsa ? matchedItem.gipsa_rate : matchedItem.tpa_rate) : matchedItem.rate;
                                     }
-                                    explanation += " Matched by description in active SOC.";
-                                }
-                            }
-
-                            // If still not matched, check if it is a pediatric consultation and resolve specialty rate from activeSOC
-                            if (expectedTariff === null) {
-                                if (isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw)) {
-                                    const pedRate = findPediatricSpecialtyRate(nameUpper, activeSOC, serviceIdRaw);
-                                    if (pedRate !== null) {
-                                        expectedTariff = pedRate;
-                                        explanation += ` Resolved pediatric consultation rate (₹${pedRate}) from active SOC/Master.`;
-                                    }
+                                    if (!bedNotFoundInSOC) explanation += " Matched by exact Service Name in active SOC.";
                                 }
                             }
                         }
                     }
 
-                    // Universal Unit-Wise Cascading FY Fallback (Strictly Same Hospital Only — Never Crosses Hospitals!)
-                    // Applies to ALL 49 hospital units (including Global tariffs -> falls back to active hospital's own Cash/Standard SOCs!)
-                    // Order: Active FY Cash SOC -> Active FY Standard SOC -> FY-1 Cash SOC -> FY-1 Standard SOC -> FY-2 ...
-                    if (expectedTariff === null && !isIgnored) {
+                    // Universal Unit-Wise Cascading FY Fallback (Strictly Same Hospital Only — Never Crosses Hospitals; Skips if Bed Missing in Primary SOC!)
+                    if (expectedTariff === null && !isIgnored && !bedNotFoundInSOC) {
                         // Determine active Financial Year (start year, e.g. 2026 for FY 2026-27)
                         const activeDepIdForFb = activeSourceVal.startsWith("deployed_") ? activeSourceVal.replace('deployed_', '') : null;
                         const activeDepObjForFb = activeDepIdForFb
@@ -8320,36 +9009,35 @@
                             activeAuditFY = (nowDt.getMonth() + 1) >= 4 ? nowDt.getFullYear() : (nowDt.getFullYear() - 1);
                         }
 
-                        // Build the strictly same-hospital cascading fallback chain
+                        // Build the strictly same-hospital cascading fallback chain (cached per unit+FY+source for O(1) 50k-row speed!)
                         const fallbackUnitKey = activeBU || 'international';
-                        const fallbackChain = buildUnitCascadingFallbackChain(fallbackUnitKey, activeAuditFY, activeDepIdForFb, activeSOC);
+                        const fbCacheKey = `${fallbackUnitKey}|${activeAuditFY}|${activeDepIdForFb || activeSourceVal}`;
+                        if (!hoistedFallbackChainCache[fbCacheKey]) {
+                            hoistedFallbackChainCache[fbCacheKey] = buildUnitCascadingFallbackChain(fallbackUnitKey, activeAuditFY, activeDepIdForFb, activeSOC);
+                        }
+                        const fallbackChain = hoistedFallbackChainCache[fbCacheKey];
                         const checkedFallbackLabels = [];
 
                         for (const fbCand of fallbackChain) {
                             checkedFallbackLabels.push(fbCand.label);
-                            let fbMatch = fbCand.map
-                                ? lookupTariffInMap(fbCand.map, serviceIdRaw, serviceId, unpaddedServiceId)
+                            const fbLookup = fbCand.map
+                                ? lookupTariffInMap(fbCand.map, serviceIdRaw, serviceId, unpaddedServiceId, serviceName, serviceTypeName, true)
                                 : null;
+                            let fbMatch = (fbLookup && !fbLookup.__strictMismatch) ? fbLookup : null;
                             let fbMatchedByDesc = false;
 
-                            if (!fbMatch && Array.isArray(fbCand.array)) {
-                                const cleanBillName = nameUpper.trim();
-                                const descMatches = fbCand.array.filter(x => {
-                                    const nameVal = (x.name || '').toUpperCase().trim();
-                                    const aliasNameVal = (x.aliasName || '').toUpperCase().trim();
-                                    return nameVal === cleanBillName || (aliasNameVal && aliasNameVal === cleanBillName);
-                                });
+                            if (!fbMatch && serviceName) {
+                                const strictBillName = normalizeStrictName(serviceName);
+                                let descMatches = [];
+                                if (fbCand.map && fbCand.map.__byStrictName) {
+                                    const indexedFb = fbCand.map.__byStrictName[strictBillName] || [];
+                                    descMatches = indexedFb.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                } else if (Array.isArray(fbCand.array)) {
+                                    descMatches = fbCand.array.filter(x => x && normalizeStrictName(x.name || '') === strictBillName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                }
                                 if (descMatches.length > 0) {
                                     const fbDescSlabs = descMatches.some(x => (x.from_unit !== null && x.from_unit !== undefined && x.from_unit !== '') || (x.to_unit !== null && x.to_unit !== undefined && x.to_unit !== ''));
                                     fbMatch = fbDescSlabs ? { ...descMatches[0], _slabs: descMatches } : descMatches[0];
-                                    fbMatchedByDesc = true;
-                                }
-                            }
-
-                            if (!fbMatch && isPediatricConsultation(serviceName, dept, doctor, serviceIdRaw)) {
-                                const pedRate = findPediatricSpecialtyRate(nameUpper, fbCand.array, serviceIdRaw);
-                                if (pedRate !== null) {
-                                    fbMatch = { rate: pedRate, name: "Pediatric Consultation Fallback", _directPedRate: true };
                                     fbMatchedByDesc = true;
                                 }
                             }
@@ -8360,14 +9048,13 @@
                             let resolvedFbRate = null;
                             let bedNote = '';
 
-                            if (fbMatch._directPedRate) {
-                                resolvedFbRate = fbMatch.rate;
-                            } else if (fbCand.resolver === 'dynamic') {
+                            if (fbCand.resolver === 'dynamic') {
                                 const fbSlotRes = resolveSlotSlabForUsage(fbMatch, startDateVal, endDateVal, quantity, rawQtyVal, rawDurationVal);
                                 const fbTarget = (fbSlotRes && fbSlotRes.slab) ? fbSlotRes.slab : fbMatch;
-                                const dynRes = resolveDynamicSOCRate(fbTarget, isOpAudit, roomCategory, cleanedRoom, fallbackUnitKey);
+                                const dynRes = resolveDynamicSOCRate(fbTarget, isOpAudit, roomCategory, cleanedRoom, fallbackUnitKey, mappedBedOverride);
                                 if (dynRes && dynRes.rate !== null && dynRes.rate !== undefined && !isNaN(dynRes.rate)) {
                                     resolvedFbRate = dynRes.rate;
+                                    matchedSocBed = dynRes.matchedBed || '';
                                     if (fbSlotRes && fbSlotRes.slab) {
                                         const loTxt = fbSlotRes.slab.from_unit ?? 0;
                                         const hiTxt = fbSlotRes.slab.to_unit ?? '∞';
@@ -8377,6 +9064,10 @@
                                     } else {
                                         bedNote = dynRes.matchedBed ? ` (${dynRes.matchedBed})` : (dynRes.label ? ` (${dynRes.label})` : '');
                                     }
+                                } else if (dynRes && dynRes.bedNotDefinedInSOC) {
+                                    bedNotFoundInSOC = true;
+                                    bedNotFoundDetail = `[STRICT_BED_MISS] Service "${serviceName}" matched in fallback SOC (${fbCand.label}), but billed Bed Category "${dynRes.billedBedRaw}" is not defined in SOC columns (Available: ${(dynRes.availableBeds || []).join(', ')}).`;
+                                    break;
                                 }
                             } else if (fbCand.resolver === 'kolkata') {
                                 let normRoom = roomCategory ? roomCategory.toUpperCase().trim() : "";
@@ -8461,12 +9152,20 @@
                             }
                         }
 
-                        if (expectedTariff === null) {
+                        if (expectedTariff === null && !bedNotFoundInSOC) {
                             status = "Not Found in Master";
-                            if (checkedFallbackLabels.length > 0) {
+                            if (strictMismatchDetail) {
+                                explanation += ` ${strictMismatchDetail}`;
+                            } else if (checkedFallbackLabels.length > 0) {
                                 explanation += ` Not found in primary tariff or same-unit fallback chain (${checkedFallbackLabels.slice(0, 4).join(' → ')}${checkedFallbackLabels.length > 4 ? ' → …' : ''}).`;
                             }
                         }
+                    }
+
+                    // Strict Bed Category Not Defined in SOC — separate first-class discrepancy status (never silently falls back to ICU/Daycare!)
+                    if (bedNotFoundInSOC && expectedTariff === null && !isIgnored) {
+                        status = "Bed Category Not in SOC";
+                        explanation = bedNotFoundDetail || `[STRICT_BED_MISS] Billed Bed Category "${roomCategory}" is not defined in SOC.`;
                     }
                 } // close else of if (learnedOverride)
             } // close if (!isIgnored)
@@ -8489,7 +9188,7 @@
             }
 
             // Resolve Discount
-            if (!isIgnored && status !== "Not Found in Master" && !isOverriddenByLearning) {
+            if (!isIgnored && status !== "Not Found in Master" && status !== "Bed Category Not in SOC" && !isOverriddenByLearning) {
                 if (mappingMethod === "manual" && manualExcelDiscount !== null) {
                     explanation += " (Manual Discount from Excel: " + appliedDiscountPercent + "%)";
                 } else {
@@ -8519,6 +9218,7 @@
                     
                     const isActualRoomRent = isActualRoomRentItem(nameUpper, serviceIdRaw || serviceId, deptLower);
                     const serviceCat = getDiscountCategory(deptLower, nameUpper, serviceIdRaw || serviceId, serviceTypeName);
+                    discountCategoryApplied = serviceCat;
                     const manualCatDisc = getManualDiscountForCategory(serviceCat);
 
                     // 3. Room Rent Category MOU discount priority:
@@ -8605,17 +9305,25 @@
 
             let rowObj = {
                 uid: 'r_' + auditedRows.length,
+                locationId,
+                requestNo,
                 patientName,
                 ipNo,
                 billNo,
                 serviceId: serviceIdRaw,
+                serviceIdRawNum,
                 serviceName,
                 serviceTypeName: resolvedServiceType,
                 dept,
                 roomCategory,
+                matchedSocBed: matchedSocBed || (bedNotFoundInSOC ? 'UNMAPPED' : ''),
                 rateType,
                 customer,
+                customerType,
+                payableType,
                 agreementName,
+                templateTariffName,
+                bedsideFlag: bedsideFlagRaw,
                 doctor,
                 serviceDate: formattedServiceDate,
                 startDate: formattedStartDate,
@@ -8625,9 +9333,17 @@
                 slotApplied: resolvedSlotLabel,
                 billedRatePreDiscount,
                 billedRate,
+                totalValue: totalValueCol,
+                refTariff: refTariffCol,
+                billedDiscountPercent: manualExcelDiscount,
+                discountCategoryApplied,
                 expectedTariff,
                 expectedDiscountedRate,
                 discountApplied: appliedDiscountPercent,
+                baseReferenceAmount: null,
+                baseReferenceService: '',
+                appliedFormula: '',
+                socReferenceRate: expectedTariff,
                 diff: null,
                 status,
                 explanation,
@@ -8642,10 +9358,10 @@
                 rawExpectedTariffStr: rawExpectedTariffStr
             };
 
-            if (!isIgnored && status !== "Not Found in Master") {
+            if (!isIgnored && status !== "Not Found in Master" && status !== "Bed Category Not in SOC") {
                 computeRowAuditStatusAndDiff(rowObj);
             } else {
-                if (isIgnored) {
+                if (isIgnored || status === "Bed Category Not in SOC") {
                     rowObj.diff = null;
                 } else if (status === "Not Found in Master") {
                     rowObj.diff = billedRate;
@@ -8744,8 +9460,14 @@
         }
 
         // -------------------------------------------------------------
-        // ANESTHESIOLOGIST 35% FEE CROSS-VERIFICATION PROCESSOR
+        // PASS 2: UNIT BILLING RELATIONSHIP ENGINE (Navi Mumbai OT 125% / Cathlab 127%, BG Road OT 120% Pre-Disc Surgeon Fee & Bed->OT Overrides)
         // -------------------------------------------------------------
+        applyUnitBillingRelationshipRules(auditedRows, activeBU);
+
+        // -------------------------------------------------------------
+        // LEGACY ANESTHESIOLOGIST 35% FEE CROSS-VERIFICATION (Legacy Guwahati/Excelcare/Kolkata Units Only!)
+        // -------------------------------------------------------------
+        if (['international', 'excelcare', 'kolkata'].includes(activeBU)) {
         const ipGroups = {};
         auditedRows.forEach(row => {
             if (row.isIgnored) return;
@@ -8864,6 +9586,7 @@
                 });
             }
         });
+        } // end legacy Anesthesiologist 35% processor guard
 
         updateAuditCharts();
         resetAuditBtn();
@@ -8921,6 +9644,9 @@
         let notfoundNos = 0;
         let notfoundVal = 0;
         
+        let bedNotFoundNos = 0;
+        let bedNotFoundVal = 0;
+        
         let roundNos = 0;
         let roundVal = 0;
         
@@ -8969,6 +9695,10 @@
                 mismatchesCount++;
                 notfoundNos++;
                 notfoundVal += row.billedRate;
+            } else if (row.status === "Bed Category Not in SOC") {
+                mismatchesCount++;
+                bedNotFoundNos++;
+                bedNotFoundVal += row.billedRate;
             } else if (row.status === "Round Off Difference") {
                 ignoredCount++;
                 roundNos++;
@@ -9011,6 +9741,7 @@
         const brickOvercharged = document.getElementById('brick-val-overcharged');
         const brickUndercharged = document.getElementById('brick-val-undercharged');
         const brickNotfound = document.getElementById('brick-val-notfound');
+        const brickBedNotfound = document.getElementById('brick-val-bednotfound');
         const brickIgnored = document.getElementById('brick-val-ignored');
         const brickErrors = document.getElementById('brick-val-errors');
 
@@ -9026,6 +9757,7 @@
         if (brickOvercharged) brickOvercharged.textContent = excessNos.toLocaleString();
         if (brickUndercharged) brickUndercharged.textContent = shortNos.toLocaleString();
         if (brickNotfound) brickNotfound.textContent = notfoundNos.toLocaleString();
+        if (brickBedNotfound) brickBedNotfound.textContent = bedNotFoundNos.toLocaleString();
         if (brickIgnored) {
             const totalExceptionsNos = roundNos + packageNos + consumablesNos + zeroNos + editableNos + pharmacyNos + excludedStNos;
             brickIgnored.textContent = totalExceptionsNos.toLocaleString();
@@ -9050,6 +9782,10 @@
         document.getElementById('sum-excess-val').textContent = '₹' + Math.round(excessVal).toLocaleString('en-IN');
         document.getElementById('sum-notfound-nos').textContent = notfoundNos.toLocaleString();
         document.getElementById('sum-notfound-val').textContent = '₹' + Math.round(notfoundVal).toLocaleString('en-IN');
+        const bedNfNosEl = document.getElementById('sum-bednotfound-nos');
+        const bedNfValEl = document.getElementById('sum-bednotfound-val');
+        if (bedNfNosEl) bedNfNosEl.textContent = bedNotFoundNos.toLocaleString();
+        if (bedNfValEl) bedNfValEl.textContent = '₹' + Math.round(bedNotFoundVal).toLocaleString('en-IN');
         
         document.getElementById('sum-round-nos').textContent = roundNos.toLocaleString();
         document.getElementById('sum-round-val').textContent = '₹' + Math.round(roundVal).toLocaleString('en-IN');
@@ -9075,8 +9811,8 @@
         document.getElementById('sum-nodisc-nos').textContent = nodiscNos.toLocaleString();
         document.getElementById('sum-nodisc-val').textContent = '—';
 
-        // Audit check verification: verified == short + excess + notfound + exceptions + nodisc
-        const totalCategoriesNos = shortNos + excessNos + notfoundNos + totalExceptionsNos + nodiscNos;
+        // Audit check verification: verified == short + excess + notfound + bedNotFound + exceptions + nodisc
+        const totalCategoriesNos = shortNos + excessNos + notfoundNos + bedNotFoundNos + totalExceptionsNos + nodiscNos;
         const diffNos = totalCount - totalCategoriesNos;
         
         const checkStatusEl = document.getElementById('sum-check-status');
@@ -9138,6 +9874,7 @@
             "Excess Billing": 0,
             "Short Billing": 0,
             "Not in SOC/Templates": 0,
+            "Bed Not in SOC": 0,
             "Unauthorized Discount": 0
         };
 
@@ -9148,6 +9885,8 @@
                 discrepancyCounts["Short Billing"]++;
             } else if (row.status === "Not Found in Master") {
                 discrepancyCounts["Not in SOC/Templates"]++;
+            } else if (row.status === "Bed Category Not in SOC") {
+                discrepancyCounts["Bed Not in SOC"]++;
             } else if (row.status === "Unauthorized Discount") {
                 discrepancyCounts["Unauthorized Discount"]++;
             }
@@ -9235,6 +9974,7 @@
                         '#8b0000', // Excess Billing: Royal Red
                         '#ca6702', // Short Billing: Amber/Orange
                         '#9b5de5', // Not in SOC/Templates: Purple
+                        '#ea580c', // Bed Not in SOC: Deep Orange
                         '#e07a5f'  // Unauthorized Discount: Coral/Orange
                     ],
                     borderWidth: isDark ? 2 : 1,
@@ -9407,12 +10147,13 @@
             // Status filter
             if (status !== 'all') {
                 if (status === 'discrepancies') {
-                    return row.status === "Overcharged" || row.status === "Undercharged" || row.status === "Not Found in Master";
+                    return row.status === "Overcharged" || row.status === "Undercharged" || row.status === "Not Found in Master" || row.status === "Bed Category Not in SOC";
                 }
                 if (status === 'overcharged') return row.status === "Overcharged";
                 if (status === 'undercharged') return row.status === "Undercharged";
                 if (status === 'matching') return row.status === "Matching";
                 if (status === 'notfound') return row.status === "Not Found in Master";
+                if (status === 'bed_notfound') return row.status === "Bed Category Not in SOC";
                 if (status === 'ignored') return row.status.startsWith("Ignored") || row.status === "Round Off Difference";
                 if (status === 'errors') return window.hasValidationError(row);
             }
@@ -9548,7 +10289,11 @@
             } else if (row.status.startsWith("Ignored") || row.status === "Round Off Difference") {
                 badgeClass = 'badge-gray';
             } else if (row.status === "Not Found in Master") {
-                badgeClass = 'badge-danger badge-gray'; 
+                badgeClass = 'badge-notfound';
+                rowClass = 'notfound-row';
+            } else if (row.status === "Bed Category Not in SOC") {
+                badgeClass = 'badge-bed-unmapped';
+                rowClass = 'bed-unmapped-row';
             }
 
             // Description HTML (with SOC/Tariff Rate errors if any)
@@ -9624,8 +10369,12 @@
             if (hasErr) {
                 resultBadgeHtml = `<span class="comparison-badge badge-danger">Validation Error</span>`;
             } else {
-                resultBadgeHtml = `<span class="comparison-badge ${badgeClass}">${row.status}</span>`;
+                resultBadgeHtml = `<span class="comparison-badge ${badgeClass}">${escapeHtml(row.status)}</span>`;
             }
+
+            const roomStyleExtra = (row.status === "Bed Category Not in SOC")
+                ? 'border: 1px dashed #ea580c; color: #ea580c; background: rgba(234, 88, 12, 0.08);'
+                : '';
 
             html += `
                 <tr class="${rowClass} collapsed-card" id="audit-row-${row.uid}">
@@ -9634,9 +10383,9 @@
                         <div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(row.ipNo)}</div>
                         ${errors.mandatory ? `<div style="color: var(--danger); font-size: 0.65rem; font-weight: 700; margin-top: 0.15rem;">${escapeHtml(errors.mandatory)}</div>` : ''}
                     </td>
-                    <td class="always-visible" data-label="Service Code"><span class="service-id">${row.serviceId}</span></td>
+                    <td class="always-visible" data-label="Service Code"><span class="service-id">${escapeHtml(row.serviceId)}</span></td>
                     <td class="always-visible" data-label="Description">${descHtml}</td>
-                    <td data-label="Room Type"><div class="dept-tag" title="${escapeHtml(row.roomCategory)}" style="max-width: 100px;">${escapeHtml(row.roomCategory || 'Others')}</div></td>
+                    <td data-label="Room Type"><div class="dept-tag" title="${escapeHtml(row.roomCategory)}" style="max-width: 100px; ${roomStyleExtra}">${escapeHtml(row.roomCategory || 'Others')}</div></td>
                     <td data-label="Discount %" style="text-align: center;">
                         ${discountInputHtml}
                     </td>
@@ -9757,7 +10506,13 @@
         } else if (row.status === "Undercharged") {
             statusClass = 'var(--warning)';
             statusBg = 'var(--warning-bg)';
-        } else if (row.status.startsWith("Ignored") || row.status === "Round Off Difference" || row.status === "Not Found in Master") {
+        } else if (row.status === "Bed Category Not in SOC") {
+            statusClass = '#ea580c';
+            statusBg = 'rgba(234, 88, 12, 0.12)';
+        } else if (row.status === "Not Found in Master") {
+            statusClass = '#d946ef';
+            statusBg = 'rgba(217, 70, 239, 0.12)';
+        } else if (row.status.startsWith("Ignored") || row.status === "Round Off Difference") {
             statusClass = 'var(--text-muted)';
             statusBg = 'var(--bg-hover)';
         }
@@ -9811,8 +10566,9 @@
                 <div class="modal-section-title">Audit Status</div>
                 <div class="discrepancy-card" style="background-color: ${statusBg}; color: ${statusClass};">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 0.5rem;"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-                    ${row.status}: ${row.explanation}
+                    ${escapeHtml(row.status)}: ${escapeHtml(row.explanation)}
                 </div>
+                ${row.appliedFormula ? `<div style="margin-top: 0.5rem; padding: 0.5rem 0.7rem; border-radius: 7px; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.3); font-size: 0.78rem;"><strong>🔗 Relationship Formula:</strong> ${escapeHtml(row.appliedFormula)}${row.baseReferenceService ? `<br><span style="color: var(--text-muted);">Base Reference: ${escapeHtml(row.baseReferenceService)}</span>` : ''}</div>` : ''}
                 ${vizHtml}
             </div>
             
@@ -9895,7 +10651,7 @@
             return;
         }
 
-        const exportRows = auditedRows.filter(r => r.status === "Overcharged" || r.status === "Undercharged" || r.status === "Not Found in Master");
+        const exportRows = auditedRows.filter(r => r.status === "Overcharged" || r.status === "Undercharged" || r.status === "Not Found in Master" || r.status === "Bed Category Not in SOC");
         if (exportRows.length === 0) {
             alert('No billing discrepancies found to export! All billed items match tariffs.');
             return;
@@ -9904,18 +10660,23 @@
         let csvContent = '\uFEFF'; 
         const headers = [
             'Source Billing File',
+            'Location ID',
+            'Request No',
             'Patient Name', 
             'IP Number', 
             'Bill Number', 
             'Customer / Payer',
             'Agreement Name',
+            'Template Tariff Name',
             'Primary Doctor',
             'Service ID', 
             'Service Name', 
             'Service Category / Type',
             'Department', 
             'Billed Room Category', 
-            'Package / Billing Type',
+            'Matched SOC Bed Column',
+            'Type (Package Status)',
+            'Bedside Flag',
             'Start Date',
             'End Date',
             'Service Date',
@@ -9924,9 +10685,14 @@
             'Quantity',
             'Billed Rate Pre Discount (INR)',
             'Billed Rate Net (INR)', 
+            'Total Value (INR)',
             'Base Expected Tariff (INR)', 
+            'Discount Category Applied',
             'Discount Applied (%)',
             'Expected Net Rate (INR)',
+            'Base Procedure / Surgeon Amount (INR)',
+            'Base Reference Service',
+            'Applied % Formula',
             'Difference (INR)', 
             'Audit Status', 
             'Reason',
@@ -9938,18 +10704,23 @@
             const netExpected = row.expectedDiscountedRate !== null ? row.expectedDiscountedRate : row.expectedTariff;
             const csvRow = [
                 row.fileName || 'N/A',
+                row.locationId || '',
+                row.requestNo || '',
                 row.patientName,
                 row.ipNo,
                 row.billNo,
                 row.customer || '',
                 row.agreementName || '',
+                row.templateTariffName || '',
                 row.doctor || '',
                 row.serviceId,
                 row.serviceName,
                 row.serviceTypeName || '',
                 row.dept,
                 row.roomCategory || '',
+                row.matchedSocBed || '',
                 row.rateType || '',
+                row.bedsideFlag || '',
                 row.startDate || '',
                 row.endDate || '',
                 row.serviceDate || '',
@@ -9958,9 +10729,14 @@
                 row.quantity !== undefined ? row.quantity : 1,
                 row.billedRatePreDiscount !== undefined ? row.billedRatePreDiscount : row.billedRate,
                 row.billedRate,
+                row.totalValue !== null && row.totalValue !== undefined ? row.totalValue : '',
                 row.expectedTariff !== null ? row.expectedTariff : 'N/A',
+                row.discountCategoryApplied || '',
                 row.discountApplied !== undefined ? row.discountApplied : 0,
                 netExpected !== null ? netExpected : 'N/A',
+                row.baseReferenceAmount !== null && row.baseReferenceAmount !== undefined ? row.baseReferenceAmount : '',
+                row.baseReferenceService || '',
+                row.appliedFormula || '',
                 row.diff !== null ? row.diff : 'N/A',
                 row.status,
                 row.explanation,
@@ -9982,18 +10758,23 @@
         let csvContent = '\uFEFF'; 
         const headers = [
             'Source Billing File',
+            'Location ID',
+            'Request No',
             'Patient Name', 
             'IP Number', 
             'Bill Number', 
             'Customer / Payer',
             'Agreement Name',
+            'Template Tariff Name',
             'Primary Doctor',
             'Service ID', 
             'Service Name', 
             'Service Category / Type',
             'Department', 
             'Billed Room Category', 
-            'Package / Billing Type',
+            'Matched SOC Bed Column',
+            'Type (Package Status)',
+            'Bedside Flag',
             'Start Date',
             'End Date',
             'Service Date',
@@ -10002,9 +10783,14 @@
             'Quantity',
             'Billed Rate Pre Discount (INR)',
             'Billed Rate Net (INR)', 
+            'Total Value (INR)',
             'Base Expected Tariff (INR)', 
+            'Discount Category Applied',
             'Discount Applied (%)',
             'Expected Net Rate (INR)',
+            'Base Procedure / Surgeon Amount (INR)',
+            'Base Reference Service',
+            'Applied % Formula',
             'Difference (INR)', 
             'Audit Status', 
             'Reason',
@@ -10016,18 +10802,23 @@
             const netExpected = row.expectedDiscountedRate !== null ? row.expectedDiscountedRate : row.expectedTariff;
             const csvRow = [
                 row.fileName || 'N/A',
+                row.locationId || '',
+                row.requestNo || '',
                 row.patientName,
                 row.ipNo,
                 row.billNo,
                 row.customer || '',
                 row.agreementName || '',
+                row.templateTariffName || '',
                 row.doctor || '',
                 row.serviceId,
                 row.serviceName,
                 row.serviceTypeName || '',
                 row.dept,
                 row.roomCategory || '',
+                row.matchedSocBed || '',
                 row.rateType || '',
+                row.bedsideFlag || '',
                 row.startDate || '',
                 row.endDate || '',
                 row.serviceDate || '',
@@ -10036,9 +10827,14 @@
                 row.quantity !== undefined ? row.quantity : 1,
                 row.billedRatePreDiscount !== undefined ? row.billedRatePreDiscount : row.billedRate,
                 row.billedRate,
+                row.totalValue !== null && row.totalValue !== undefined ? row.totalValue : '',
                 row.expectedTariff !== null ? row.expectedTariff : 'N/A',
+                row.discountCategoryApplied || '',
                 row.discountApplied !== undefined ? row.discountApplied : 0,
                 netExpected !== null ? netExpected : 'N/A',
+                row.baseReferenceAmount !== null && row.baseReferenceAmount !== undefined ? row.baseReferenceAmount : '',
+                row.baseReferenceService || '',
+                row.appliedFormula || '',
                 row.diff !== null ? row.diff : 'N/A',
                 row.status,
                 row.explanation,
@@ -10521,16 +11317,21 @@
 
         const wb = XLSX.utils.book_new();
 
-        // 12 standard audit columns mapping rules
+        // Audit output columns (narrowed keys so raw ERA 'Ref Tariff' & 'Discount Percent' columns are NEVER overwritten!)
         const auditColsRules = [
             { key: 'matchedservicecode', header: 'Matched Service Code', valFunc: r => r.serviceId || '', keys: ['matchedservicecode', 'matchedservice'] },
+            { key: 'matchedsocbed', header: 'Matched SOC Bed Column', valFunc: r => r.matchedSocBed || '', keys: ['matchedsocbed', 'matchedsocbedcolumn'] },
             { key: 'socrate', header: 'SOC Rate', valFunc: r => r.expectedTariff !== null ? r.expectedTariff : '', keys: ['socrate'] },
-            { key: 'tariffrate', header: 'Tariff Rate', valFunc: r => r.expectedTariff !== null ? r.expectedTariff : '', keys: ['tariffrate', 'tariff', 'tariffrate'] },
-            { key: 'discountpercent', header: 'Discount %', valFunc: r => r.discountApplied !== undefined ? r.discountApplied : 0, keys: ['discount%', 'discount', 'discountapplied'] },
+            { key: 'audittariffrate', header: 'Audit Tariff Rate', valFunc: r => r.expectedTariff !== null ? r.expectedTariff : '', keys: ['audittariffrate', 'tariffrate'] },
+            { key: 'discountcategoryapplied', header: 'Discount Category Applied', valFunc: r => r.discountCategoryApplied || '', keys: ['discountcategoryapplied'] },
+            { key: 'auditdiscountpercent', header: 'Audit Discount %', valFunc: r => r.discountApplied !== undefined ? r.discountApplied : 0, keys: ['auditdiscount%', 'auditdiscountpercent', 'discountapplied'] },
             { key: 'expectedrate', header: 'Expected Rate', valFunc: r => {
                 const netExpected = r.expectedDiscountedRate !== null ? r.expectedDiscountedRate : r.expectedTariff;
                 return netExpected !== null ? netExpected : '';
             }, keys: ['expectedrate', 'expectedtariff'] },
+            { key: 'basereferenceamount', header: 'Base Procedure / Surgeon Amount', valFunc: r => r.baseReferenceAmount !== null && r.baseReferenceAmount !== undefined ? r.baseReferenceAmount : '', keys: ['basereferenceamount'] },
+            { key: 'basereferenceservice', header: 'Base Reference Service', valFunc: r => r.baseReferenceService || '', keys: ['basereferenceservice'] },
+            { key: 'appliedformula', header: 'Applied % Formula', valFunc: r => r.appliedFormula || '', keys: ['appliedformula'] },
             { key: 'variance', header: 'Variance', valFunc: r => r.diff !== null ? r.diff : '', keys: ['variance'] },
             { key: 'variancepercent', header: 'Variance %', valFunc: r => {
                 const netExpected = r.expectedDiscountedRate !== null ? r.expectedDiscountedRate : r.expectedTariff;
@@ -12531,125 +13332,55 @@
         document.getElementById('custom-agreement-modal').classList.add('show');
     };
 
-    // Component 4 – Enhanced SOC Matching (3-Tier Matcher)
-    function resolveSOCItem(activeSOCMap, activeSOC, serviceId, serviceName) {
+    // Component 4 – Strict SOC Matching (Exact ID + Exact Name Verification, ZERO Fuzzy T3)
+    function resolveSOCItem(activeSOCMap, activeSOC, serviceId, serviceName, serviceTypeName = '') {
         if (!serviceId && !serviceName) return null;
-        
-        // Tier 1: Exact service code match
+
+        // Tier 1: Exact service code match (check raw ID BEFORE stripped numeric ID!) + strict ServiceName verification
         if (serviceId && activeSOCMap) {
             const rawId = String(serviceId).trim();
             const cleanId = rawId.replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/\.0+$/, '').trim();
             const unpadded = cleanId ? cleanId.replace(/^0+/, '') : '';
-            const noHash = rawId.replace(/^[#\s]+/, '').replace(/\.0+$/, '').trim();
-            
-            const matchedItem = (cleanId && activeSOCMap[cleanId]) ||
-                                (activeSOCMap[rawId]) ||
-                                (unpadded && activeSOCMap[unpadded]) ||
-                                (noHash && activeSOCMap[noHash]);
-                                
-            if (matchedItem) {
+            const matchedItem = lookupTariffInMap(activeSOCMap, rawId, cleanId, unpadded, serviceName, serviceTypeName, true);
+            if (matchedItem && !matchedItem.__strictMismatch) {
                 return {
                     item: matchedItem,
                     tier: "T1",
-                    explanation: "[SOC Match T1]"
+                    explanation: "[SOC Match T1 Strict]"
+                };
+            }
+            if (matchedItem && matchedItem.__strictMismatch) {
+                const isST = matchedItem.reasonCode === 'STRICT_SERVICETYPE_MISMATCH';
+                return {
+                    item: null,
+                    tier: "MISMATCH",
+                    strictMismatch: matchedItem,
+                    explanation: isST
+                        ? `[STRICT_SERVICETYPE_MISMATCH] Code "${rawId}" matched SOC ServiceType "${matchedItem.matchedSocType}" ≠ Bill ServiceType "${serviceTypeName}" → Not Found in Master.`
+                        : `[STRICT_NAME_MISMATCH] Code "${rawId}" matched SOC Name "${matchedItem.matchedSocName}" ≠ Bill ServiceName "${serviceName}" → Not Found in Master.`
                 };
             }
         }
-        
-        // Tier 2: Exact service name match (case-insensitive)
-        if (serviceName && activeSOC) {
-            const cleanName = String(serviceName).toUpperCase().trim();
-            const nameMatch = activeSOC.find(x => {
-                const n = (x.name || '').toUpperCase().trim();
-                const alias = (x.aliasName || '').toUpperCase().trim();
-                return n === cleanName || (alias && alias === cleanName);
-            });
-            if (nameMatch) {
-                return {
-                    item: nameMatch,
-                    tier: "T2",
-                    explanation: "[SOC Match T2]"
-                };
-            }
-            
-            if (activeSOCMap) {
-                for (let id in activeSOCMap) {
-                    const item = activeSOCMap[id];
-                    if (item && item.name && item.name.toUpperCase().trim() === cleanName) {
-                        return {
-                            item: item,
-                            tier: "T2",
-                            explanation: "[SOC Match T2]"
-                        };
+
+        // Tier 2: Strict canonical exact ServiceName match (NO alias='0', NO fuzzy 70% T3!)
+        if (serviceName) {
+            const cleanName = normalizeStrictName(serviceName);
+            if (activeSOCMap && activeSOCMap.__byStrictName && activeSOCMap.__byStrictName[cleanName]) {
+                const cands = activeSOCMap.__byStrictName[cleanName];
+                for (const c of cands) {
+                    if (verifyStrictServiceMatch(c, serviceName, serviceTypeName).ok) {
+                        return { item: c, tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
                     }
                 }
             }
-        }
-        
-        // Tier 3: Fuzzy token-overlap similarity (>= 70% word match)
-        if (serviceName && activeSOC) {
-            const cleanName = String(serviceName).toUpperCase().trim();
-            const stopwords = ["AND", "OR", "THE", "OF", "FOR", "IN", "WITH", "BY", "A", "AN", "TO", "AT", "ON", "FROM", "CHARGES", "CHARGE", "RATE", "RATES", "CHARG"];
-            
-            const tokenize = (str) => {
-                return str.replace(/[^A-Z0-9\s]/g, ' ')
-                          .split(/\s+/)
-                          .map(w => w.trim())
-                          .filter(w => w.length > 1 && !stopwords.includes(w));
-            };
-            
-            const queryTokens = tokenize(cleanName);
-            if (queryTokens.length === 0) return null;
-            
-            let bestMatch = null;
-            let maxOverlapRatio = 0;
-            
-            activeSOC.forEach(x => {
-                const nameVal = (x.name || '').toUpperCase();
-                const targetTokens = tokenize(nameVal);
-                if (targetTokens.length === 0) return;
-                
-                let matches = 0;
-                queryTokens.forEach(t => {
-                    if (targetTokens.includes(t)) matches++;
-                });
-                
-                const ratio = matches / Math.max(queryTokens.length, targetTokens.length);
-                if (ratio > maxOverlapRatio) {
-                    maxOverlapRatio = ratio;
-                    bestMatch = x;
-                }
-            });
-            
-            if (activeSOCMap) {
-                for (let id in activeSOCMap) {
-                    const item = activeSOCMap[id];
-                    if (!item || !item.name) continue;
-                    const nameVal = item.name.toUpperCase();
-                    const targetTokens = tokenize(nameVal);
-                    if (targetTokens.length === 0) continue;
-                    
-                    let matches = 0;
-                    queryTokens.forEach(t => {
-                        if (targetTokens.includes(t)) matches++;
-                    });
-                    const ratio = matches / Math.max(queryTokens.length, targetTokens.length);
-                    if (ratio > maxOverlapRatio) {
-                        maxOverlapRatio = ratio;
-                        bestMatch = item;
-                    }
+            if (Array.isArray(activeSOC)) {
+                const nameMatch = activeSOC.find(x => x && normalizeStrictName(x.name || '') === cleanName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                if (nameMatch) {
+                    return { item: nameMatch, tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
                 }
             }
-            
-            if (maxOverlapRatio >= 0.7) {
-                return {
-                    item: bestMatch,
-                    tier: "T3",
-                    explanation: `[Fuzzy Match T3 – ${Math.round(maxOverlapRatio * 100)}%]`
-                };
-            }
         }
-        
+
         return null;
     }
 
@@ -12747,12 +13478,13 @@
             }
         }
 
-        // Step 7: Apply Package Conditions (rateType detection)
-        const isInsidePackage = item.rateType && item.rateType.toLowerCase().includes("inside package");
-        if (isInsidePackage) {
+        // Step 7: Apply Package Conditions (STRICT Type-column-only detection — never ServiceName or ServiceTypeName!)
+        const chkExcludePkgEl = (typeof document !== 'undefined') ? document.getElementById('chk-exclude-package') : null;
+        const excludePackageEnabled = chkExcludePkgEl ? chkExcludePkgEl.checked : true;
+        if (excludePackageEnabled && isInsidePackageType(item.rateType)) {
             res.isIgnored = true;
             res.status = "Ignored (Inside Package)";
-            res.explanation = "Billed item is inside a package; rates are bundled.";
+            res.explanation = "[EXCL:TYPE_INSIDE_PACKAGE] Excluded strictly via bill 'Type' column = Inside Package.";
             return res;
         }
         if (agreement.packages) {
@@ -12823,9 +13555,13 @@
 
         // Step 10: Calculate Expected Charge (net rate)
         if (res.expectedTariff === null && !roomRentResolved && !serviceConditionApplied) {
-            const resolved = resolveSOCItem(activeSOCMap, activeSOC, item.serviceId, item.serviceName);
-            if (resolved) {
+            const resolved = resolveSOCItem(activeSOCMap, activeSOC, item.serviceId, item.serviceName, item.serviceTypeName || '');
+            if (resolved && resolved.strictMismatch) {
+                res.explanation = `${resolved.explanation} ${res.explanation}`.trim();
+                res.status = "Not Found in Master";
+            } else if (resolved && resolved.item) {
                 const match = resolved.item;
+                const agUnitCode = (typeof auditBuSelect !== 'undefined' && auditBuSelect) ? auditBuSelect.value : '';
                 res.explanation = `${resolved.explanation} ${res.explanation}`;
                 
                 let resolvedRate = null;
@@ -12855,19 +13591,25 @@
                     const agSlotRes = resolveSlotSlabForUsage(match, item.startDateVal, item.endDateVal, item.quantity, item.rawQtyVal, item.rawDurationVal);
                     const agTarget = (agSlotRes && agSlotRes.slab) ? agSlotRes.slab : match;
                     if (agSlotRes && agSlotRes.slab) {
-                        const dynAg = resolveDynamicSOCRate(agTarget, false, item.roomCategory, cleanRoom);
+                        const dynAg = resolveDynamicSOCRate(agTarget, false, item.roomCategory, cleanRoom, agUnitCode);
                         resolvedRate = dynAg.rate;
-                        const loTxt = agSlotRes.slab.from_unit ?? 0;
-                        const hiTxt = agSlotRes.slab.to_unit ?? '∞';
-                        res.explanation += ` [SLOT ${loTxt}–${hiTxt} ${agSlotRes.uomCode}] Usage: ${agSlotRes.usageVal} ${agSlotRes.uomLabel} (${agSlotRes.usageSource}) → Resolved rate ₹${resolvedRate}.`;
-                    } else if (match.rates) {
-                        const mappedCat = mapIOCLRoomCategory(item.roomCategory, cleanRoom);
-                        resolvedRate = match.rates[mappedCat];
-                        if (resolvedRate === undefined || resolvedRate === null) {
-                            const dynAg = resolveDynamicSOCRate(match, false, item.roomCategory, cleanRoom);
-                            resolvedRate = (dynAg && dynAg.rate !== null) ? dynAg.rate : match.rate;
+                        if (dynAg && dynAg.bedNotDefinedInSOC) {
+                            res.status = "Bed Category Not in SOC";
+                            res.explanation = `[STRICT_BED_MISS] Billed Bed Category "${dynAg.billedBedRaw}" is not defined in SOC columns.`;
                         } else {
-                            res.explanation += ` Resolved IOCL room-specific rate (${mappedCat}).`;
+                            const loTxt = agSlotRes.slab.from_unit ?? 0;
+                            const hiTxt = agSlotRes.slab.to_unit ?? '∞';
+                            res.explanation += ` [SLOT ${loTxt}–${hiTxt} ${agSlotRes.uomCode}] Usage: ${agSlotRes.usageVal} ${agSlotRes.uomLabel} (${agSlotRes.usageSource}) → Resolved rate ₹${resolvedRate}.`;
+                        }
+                    } else if (match.rates && Object.keys(match.rates).length > 0) {
+                        const dynAg = resolveDynamicSOCRate(match, false, item.roomCategory, cleanRoom, agUnitCode);
+                        if (dynAg && dynAg.rate !== null) {
+                            resolvedRate = dynAg.rate;
+                            res.explanation += ` Resolved strict bed rate (${dynAg.matchedBed}).`;
+                        } else if (dynAg && dynAg.bedNotDefinedInSOC) {
+                            resolvedRate = null;
+                            res.status = "Bed Category Not in SOC";
+                            res.explanation = `[STRICT_BED_MISS] Billed Bed Category "${dynAg.billedBedRaw}" is not defined in SOC columns.`;
                         }
                     } else {
                         const isGipsa = agreement.tariffMapped ? agreement.tariffMapped.toUpperCase().includes("GIPSA") : false;
@@ -12971,9 +13713,11 @@
                     res.status = "Undercharged";
                 }
             }
-        } else {
+        } else if (res.status !== "Bed Category Not in SOC") {
             res.status = "Not Found in Master";
-            res.explanation += " Service not found in agreement or active SOC.";
+            if (!String(res.explanation || '').includes('[STRICT_')) {
+                res.explanation += " Service not found in agreement or active SOC.";
+            }
         }
 
         return res;
@@ -14050,7 +14794,7 @@
         'Emergency Services', 'Equipment', 'Invasive Procedures', 'Investigations',
         'Medical Administration', 'Medical Services', 'Non Invasive Procedure',
         'Nursing and Hospitals Utilities', 'Nutritional and Functional Assessment Charges',
-        'OT Charges', 'Physiotherapy', 'Profile', 'Registration', 'Room Rent', 'Vaccination',
+        'OT Charges', 'Outsourced Investigation', 'Outsourced Investigations', 'Physiotherapy', 'Profile', 'Registration', 'Room Rent', 'Vaccination',
         // Excluded by default (16)
         'Cathlab Consumables', 'Consultation', 'Hospital services (others)', 'OT Consumables',
         'OT Pharmacy', 'Other Consumable', 'Package Charges', 'Professional Charges',
@@ -14068,7 +14812,6 @@
         'OT Consumables',
         'OT Pharmacy',
         'Other Consumable',
-        'Package Charges',
         'Professional Charges',
         'Ward Consumables',
         'Ward consumables(OT stores)',
@@ -14202,7 +14945,9 @@
 
     function getCustomServiceTypeDiscount(serviceTypeName, socCategory) {
         if (!window.customServiceTypeDiscounts || typeof window.customServiceTypeDiscounts !== 'object') return null;
-        const candidates = [serviceTypeName, socCategory].map(v => String(v || '').trim()).filter(Boolean);
+        // Authoritative: when bill provides ServiceTypeName, check ONLY ServiceTypeName (never fall back to SOC category!)
+        const cleanST = String(serviceTypeName || '').trim();
+        const candidates = cleanST ? [cleanST] : [String(socCategory || '').trim()].filter(Boolean);
         for (const cand of candidates) {
             if (window.customServiceTypeDiscounts[cand] !== undefined && window.customServiceTypeDiscounts[cand] !== '') {
                 const n = Number(window.customServiceTypeDiscounts[cand]);
@@ -16690,7 +17435,8 @@
                         status: 'ACTIVE_DEPLOYED',
                         from_folder: true,
                         is_legacy_migrated: true,
-                        legacy_var: legacyVar
+                        legacy_var: legacyVar,
+                        billing_relationship_rules: meta.billing_relationship_rules || payload.billing_relationship_rules || null
                     };
                     window.APOLLO_FOLDER_DEPLOYMENTS[depId] = depObj;
                     loadedDeps.push(depObj);
@@ -16733,6 +17479,7 @@
                     deployed_by: meta.uploaded_by || 'Hospital Tariff Folder',
                     deployed_at: effDate,
                     status: entry.disabled ? 'DISABLED' : 'ACTIVE_DEPLOYED',
+                    billing_relationship_rules: meta.billing_relationship_rules || payload.billing_relationship_rules || null,
                     manifest_disabled: Boolean(entry.disabled),
                     from_folder: true
                 };
@@ -19274,33 +20021,8 @@ Claims & Billing Assurance Desk
             const effFromVal = (mapping.effective_from !== undefined && mapping.effective_from >= 0) ? cleanString(row[mapping.effective_from]) : '';
             const effToVal = (mapping.effective_to !== undefined && mapping.effective_to >= 0) ? cleanString(row[mapping.effective_to]) : '';
 
-            // Ensure canonical aliases exist in ratesMap when populated
+            // Strict Bed Retention: keep ONLY exact bed columns present in uploaded SOC (no synthetic 35-key cross-bed cloning!)
             const hasRoomRates = (allBedValues.length > 0 || gwRate !== null || semiRate !== null || pvtRate !== null || execRate !== null || suiteRate !== null || icuRate !== null);
-            if (hasRoomRates) {
-                if (dynamicOpdRate !== null) {
-                    if (ratesMap["OPD"] === undefined) ratesMap["OPD"] = dynamicOpdRate;
-                    if (ratesMap["DAYCARE"] === undefined) ratesMap["DAYCARE"] = dynamicOpdRate;
-                    if (ratesMap["DAY CARE"] === undefined) ratesMap["DAY CARE"] = dynamicOpdRate;
-                }
-                if (gwRate !== null) {
-                    ["GW", "4 SHARING", "4-SHARING", "GENERAL WARD", "STANDARD WARD", "STANDARD"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = gwRate; });
-                }
-                if (semiRate !== null) {
-                    ["SEMI PRIVATE", "2 SHARING", "2-SHARING", "TWIN", "DOUBLE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = semiRate; });
-                }
-                if (pvtRate !== null) {
-                    ["PRIVATE", "SINGLE ROOM", "SINGLE PRIVATE", "SINGLE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = pvtRate; });
-                }
-                if (execRate !== null) {
-                    ["EXECUTIVE", "EXECUTIVE ROOM", "DELUXE"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = execRate; });
-                }
-                if (suiteRate !== null) {
-                    ["SUITE", "SUITE ROOM"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = suiteRate; });
-                }
-                if (icuRate !== null) {
-                    ["ICU", "ICU WARD", "CRITICAL CARE", "INTENSIVE CARE", "ICCU", "CCU", "HDU", "NICU", "NEONATAL ICU", "PICU", "PEDIATRIC ICU", "KTU", "SDU"].forEach(k => { if (ratesMap[k] === undefined) ratesMap[k] = icuRate; });
-                }
-            }
 
             // Time variation analysis (hourly, daily, per minute, or usage-period tiered slots/slabs)
             const hasExplicitSlot = (fromUnitVal !== null || toUnitVal !== null);
@@ -19634,7 +20356,7 @@ Claims & Billing Assurance Desk
             'service', 'particulars'
         ];
         const deptAliases = ['department_name', 'department', 'dept', 'specialty', 'speciality', 'section', 'modality', 'discipline'];
-        const catAliases = ['sub_category', 'category', 'group', 'service_type', 'class', 'head', 'classification'];
+        const catAliases = ['servicetypename', 'service_type_name', 'service type name', 'servicetype', 'service_type', 'service type', 'sub_category', 'category', 'group', 'class', 'head', 'classification'];
         
         const ratePriorityAliases = [
             'credit_rate', 'credit rate', 'agreed_rate', 'agreed rate', 'approved_rate', 'approved rate', 
@@ -19642,7 +20364,8 @@ Claims & Billing Assurance Desk
             'rate_2025_26', 'rate_2026_27', 'rate_2024_25', 'final_tariff', 'final tariff',
             'tariff', 'standard rate', 'mrp', 'rate', 'price', 'amount', 'charge'
         ];
-        const opdRateAliases = ['opd_rate', 'opd rate', 'outpatient', 'opd', 'daycare', 'day care'];
+        // Strict OPD aliases only (NEVER steal DAYCARE or ONCO DAYCARE into opd_rate!)
+        const opdRateAliases = ['opd_rate', 'opd rate', 'outpatient', 'opd'];
         const ipdRateAliases = ['ipd_rate', 'ipd rate', 'inpatient', 'ipd'];
         const gwRateAliases = ['gw', 'general ward', 'general_ward', '4 sharing', '4-sharing', 'sharing 4', 'sharing_4', 'standard ward', 'standard_ward', 'general'];
         const semiRateAliases = ['semi private', 'semi-private', 'semi_private', '2 sharing', '2-sharing', 'sharing 2', 'sharing_2', 'twin', 'double', 'semi cabin', 'semi'];
@@ -19808,12 +20531,12 @@ Claims & Billing Assurance Desk
             }
         }
 
-        // 4. Find OPD / IPD if explicitly present in headers (never steal slash-grouped multi-ward IP columns like "DAY CARE / SINGLE ROOM / EXECUTIVE ROOM")
+        // 4. Find OPD / IPD ONLY on exact normalized header match (never steal DAYCARE, ONCO DAYCARE, or slash-grouped ward columns!)
         for (const alias of opdRateAliases) {
+            const normAl = alias.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
             const found = lowerHeaders.findIndex(h => {
-                if (h !== alias && !h.includes(alias)) return false;
-                if (h.includes('/') && /single|room|ward|private|executive|delux|suite|icu|bed/i.test(h)) return false;
-                return true;
+                const nh = h.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+                return nh === normAl;
             });
             if (found !== -1 && found !== mapping.name && found !== mapping.id && found !== mapping.department && found !== mapping.category) {
                 mapping.opd_rate = found;
@@ -19859,31 +20582,13 @@ Claims & Billing Assurance Desk
                 .map(a => String(a || '').toLowerCase().trim())
                 .filter(Boolean);
 
-            // Pass A: Exact normalized match in natural priority order (so 'ICU' matches column 'ICU' before 'CTVS ICU'!)
+            // Pass A (Strict Exact Normalized Match ONLY — Pass B substring matching removed so DAYCARE never steals ONCO DAYCARE and ICU never steals STANDARD-ICU!)
             for (const alias of rawAliases) {
                 const normAl = alias.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
                 const found = lowerHeaders.findIndex((h, idx) => {
                     if (usedCols.has(idx) || isExcludedHeader(h)) return false;
                     const nh = h.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
                     return nh === normAl;
-                });
-                if (found !== -1) {
-                    mapping[cat.key] = found;
-                    usedCols.add(found);
-                    return;
-                }
-            }
-            // Pass B: Substring match longest-first with collision guards (never let GW/Private steal ICU or Semi-Private!)
-            const aliases = [...rawAliases].sort((a, b) => b.length - a.length);
-            for (const alias of aliases) {
-                if (alias.length < 2) continue;
-                const found = lowerHeaders.findIndex((h, idx) => {
-                    if (usedCols.has(idx) || isExcludedHeader(h)) return false;
-                    if (!h.includes(alias)) return false;
-                    if (cat.key === 'gw_rate' && (h.includes('icu') || h.includes('semi') || h.includes('private') || h.includes('deluxe') || h.includes('suite'))) return false;
-                    if (cat.key === 'private_rate' && (h.includes('semi') || h.includes('icu') || h.includes('deluxe'))) return false;
-                    if (cat.key === 'icu_rate' && (h.includes('nicu') || h.includes('picu') || h.includes('iccu') || h.includes('hdu'))) return false;
-                    return true;
                 });
                 if (found !== -1) {
                     mapping[cat.key] = found;
@@ -20033,26 +20738,51 @@ Claims & Billing Assurance Desk
         if (cntWarn) cntWarn.textContent = warnCount;
         if (cntErr) cntErr.textContent = invalidCount;
 
-        // 4. Populate column mapping editor
+        // 4. Populate column mapping editor & optional Base-Rate Surcharge grid
         renderSOCMappingGrid(result);
+        const undoSurchargeBtn = document.getElementById('btn-undo-soc-surcharge');
+        const appliedSurchargeBadge = document.getElementById('soc-surcharge-applied-badge');
+        const hasSurchargeApplied = !!(result && result._appliedSurchargeMeta);
+        if (undoSurchargeBtn) undoSurchargeBtn.style.display = hasSurchargeApplied ? 'inline-flex' : 'none';
+        if (appliedSurchargeBadge) appliedSurchargeBadge.style.display = hasSurchargeApplied ? 'inline-block' : 'none';
+        if (typeof window.renderSOCSurchargeGrid === 'function') {
+            window.renderSOCSurchargeGrid();
+        }
+        if (typeof window.renderSOCSurchargeTargetPills === 'function') {
+            window.renderSOCSurchargeTargetPills();
+        }
+        if (typeof renderSOCSurchargePassesSummary === 'function') {
+            renderSOCSurchargePassesSummary();
+        }
+        if (typeof window.renderSOCUnitBillingRulesUI === 'function') {
+            window.renderSOCUnitBillingRulesUI();
+        }
 
         // 5. Render Preview Table
         renderSOCPreviewTable();
 
         // 6. Populate JSON Preview (first 25 records preview to prevent UI freeze on large datasets)
+        refreshSOCJsonPreview(result);
+    }
+
+    function refreshSOCJsonPreview(result) {
         const jsonPreview = document.getElementById('ingest-json-preview');
-        if (jsonPreview) {
-            const rawPayload = result.standard_json || result;
-            const previewObj = {
-                metadata: rawPayload.metadata,
-                summary: rawPayload.summary,
-                mapping: rawPayload.mapping,
-                records_preview_first_25: (rawPayload.records || []).slice(0, 25),
-                total_records_count: (rawPayload.records || []).length,
-                export_instructions: "Full dataset of " + ((rawPayload.records || []).length) + " items ready for instant download via [Download JSON] or [Export Extracted Data (.xlsx)]."
-            };
-            jsonPreview.value = JSON.stringify(previewObj, null, 2);
-        }
+        if (!jsonPreview || !result) return;
+        const rawPayload = result.standard_json || result;
+        const liveRulesForPreview = (typeof collectSOCUnitBillingRulesFromUI === 'function' && collectSOCUnitBillingRulesFromUI())
+            || result._unitBillingRules
+            || (typeof window.getUnitBillingRules === 'function' ? window.getUnitBillingRules() : null);
+        const previewObj = {
+            metadata: rawPayload.metadata,
+            summary: rawPayload.summary,
+            mapping: rawPayload.mapping,
+            ...(result._appliedSurchargeMeta ? { surcharge_rules: result._appliedSurchargeMeta } : {}),
+            ...(liveRulesForPreview && ((liveRulesForPreview.pct_rules || []).length > 0 || (liveRulesForPreview.bed_ot_map || []).length > 0) ? { billing_relationship_rules: liveRulesForPreview } : {}),
+            records_preview_first_25: (rawPayload.records || []).slice(0, 25),
+            total_records_count: (rawPayload.records || []).length,
+            export_instructions: "Full dataset of " + ((rawPayload.records || []).length) + " items ready for instant download via [Download JSON] or [Export Extracted Data (.xlsx)]."
+        };
+        jsonPreview.value = JSON.stringify(previewObj, null, 2);
     }
 
     function renderSOCMappingGrid(result) {
@@ -20172,6 +20902,19 @@ Claims & Billing Assurance Desk
             card.appendChild(aliasDiv);
             bedGrid.appendChild(card);
         });
+
+        if (typeof window.renderSOCSurchargeGrid === 'function') {
+            window.renderSOCSurchargeGrid();
+        }
+        if (typeof window.renderSOCSurchargeTargetPills === 'function') {
+            window.renderSOCSurchargeTargetPills();
+        }
+        if (typeof renderSOCSurchargePassesSummary === 'function') {
+            renderSOCSurchargePassesSummary();
+        }
+        if (typeof window.renderSOCUnitBillingRulesUI === 'function') {
+            window.renderSOCUnitBillingRulesUI();
+        }
     }
 
     window.addCustomBedCategoryFromBar = function() {
@@ -20245,6 +20988,727 @@ Claims & Billing Assurance Desk
         } catch(e) {}
         renderSOCMappingGrid(socParsedResult || {});
         showToast(`Restored official MedMantra bed categories for ${uCode.toUpperCase()}.`, 'info');
+    };
+
+    // =========================================================================
+    // OPTIONAL BASE-RATE BED SURCHARGE GENERATOR (%) — ADDITIVE SOC MODE
+    // =========================================================================
+    function roundSurchargeRate(val, roundingRule) {
+        if (val === null || val === undefined || isNaN(val)) return null;
+        const safeVal = Math.max(0, Number(val));
+        if (!roundingRule || roundingRule === 'exact') {
+            return Math.round(safeVal * 100) / 100;
+        }
+        const step = parseFloat(roundingRule);
+        if (!step || isNaN(step) || step <= 0) {
+            return Math.round(safeVal * 100) / 100;
+        }
+        return Math.round(safeVal / step) * step;
+    }
+
+    function getSOCSurchargePresetStorageKey(unitCode) {
+        const uCode = window.getActiveBedCategoryUnitCode(unitCode);
+        return 'apollo_soc_surcharges_v1_' + String(uCode || 'default').toLowerCase();
+    }
+
+    function loadSOCSurchargePreset(unitCode) {
+        try {
+            const raw = localStorage.getItem(getSOCSurchargePresetStorageKey(unitCode));
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            return (parsed && typeof parsed === 'object') ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    let _lastSurchargeRenderedUnit = null;
+
+    window.toggleSOCSurchargePanel = function() {
+        const body = document.getElementById('soc-surcharge-panel-body');
+        const btn = document.getElementById('btn-toggle-soc-surcharge');
+        if (!body) return;
+        const isHidden = body.style.display === 'none' || !body.style.display;
+        body.style.display = isHidden ? 'flex' : 'none';
+        if (btn) {
+            btn.textContent = isHidden ? '▾ Hide Surcharges' : '▸ Configure Surcharges';
+        }
+        if (isHidden) {
+            window.renderSOCSurchargeGrid();
+        }
+    };
+
+    window.renderSOCSurchargeGrid = function(explicitUnit) {
+        const grid = document.getElementById('soc-surcharge-grid');
+        if (!grid) return;
+
+        const uCode = window.getActiveBedCategoryUnitCode(explicitUnit);
+        const unitSwitched = (_lastSurchargeRenderedUnit !== uCode);
+
+        // Preserve any unsaved user inputs if re-rendering for the same unit
+        const liveValues = {};
+        if (!unitSwitched) {
+            grid.querySelectorAll('.soc-surcharge-pct-input').forEach(inp => {
+                const key = inp.getAttribute('data-bed-key');
+                if (key && inp.value !== '') liveValues[key] = inp.value;
+            });
+        }
+
+        const preset = loadSOCSurchargePreset(uCode);
+        if (unitSwitched && preset) {
+            const modeSel = document.getElementById('soc-surcharge-mode');
+            const roundSel = document.getElementById('soc-surcharge-rounding');
+            const skipInp = document.getElementById('soc-surcharge-skip-depts');
+            if (modeSel && preset.mode) modeSel.value = preset.mode;
+            if (roundSel && preset.rounding) roundSel.value = preset.rounding;
+            if (skipInp && typeof preset.skip_depts === 'string') skipInp.value = preset.skip_depts;
+        }
+
+        _lastSurchargeRenderedUnit = uCode;
+        const bedCats = window.getApolloBedCategories(uCode);
+        grid.innerHTML = '';
+
+        bedCats.forEach(cat => {
+            const card = document.createElement('div');
+            card.className = 'soc-surcharge-card-item';
+            const searchHaystack = [cat.label, ...(cat.aliases || [])].join(' ').toLowerCase();
+            card.setAttribute('data-bed-search', searchHaystack);
+            card.style.cssText = 'background: var(--bg-card); border: 1px solid var(--border); border-radius: 7px; padding: 0.45rem 0.6rem; display: flex; flex-direction: column; gap: 0.3rem;';
+
+            const savedVal = (!unitSwitched && liveValues[cat.key] !== undefined)
+                ? liveValues[cat.key]
+                : (preset && preset.rules && preset.rules[cat.key] !== undefined && preset.rules[cat.key] !== ''
+                    ? String(preset.rules[cat.key])
+                    : '');
+
+            const isIcu = !!(cat.isIcu || cat.canonicalField === 'icu');
+            const icuBadge = isIcu
+                ? '<span style="font-size: 0.6rem; font-weight: 800; color: #ef4444; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 4px; padding: 0 4px; flex-shrink: 0;">ICU</span>'
+                : '';
+
+            const topRow = document.createElement('div');
+            topRow.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 0.35rem;';
+            topRow.innerHTML = `<span style="font-size: 0.72rem; font-weight: 700; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(cat.label)}">${escapeHtml(cat.label)}</span>${icuBadge}`;
+
+            const inputRow = document.createElement('div');
+            inputRow.style.cssText = 'display: flex; align-items: center; gap: 0.4rem;';
+
+            const inp = document.createElement('input');
+            inp.type = 'number';
+            inp.step = '0.5';
+            inp.placeholder = 'Skip';
+            inp.value = savedVal;
+            inp.className = 'form-control soc-surcharge-pct-input';
+            inp.style.cssText = 'width: 74px; font-size: 0.74rem; padding: 0.22rem 0.4rem; text-align: right; font-family: monospace; font-weight: 700;';
+            inp.setAttribute('data-bed-key', cat.key || '');
+            inp.setAttribute('data-bed-label', cat.label || '');
+            inp.setAttribute('data-canonical', cat.canonicalField || '');
+            inp.setAttribute('data-aliases', JSON.stringify(cat.aliases || []));
+            inp.oninput = function() { window.updateSOCSurchargeLiveExample(); };
+
+            const pctSpan = document.createElement('span');
+            pctSpan.style.cssText = 'font-size: 0.72rem; font-weight: 700; color: var(--text-muted);';
+            pctSpan.textContent = '%';
+
+            const previewSpan = document.createElement('span');
+            previewSpan.className = 'soc-surcharge-item-preview';
+            previewSpan.style.cssText = 'font-size: 0.67rem; font-family: monospace; color: var(--text-muted); margin-left: auto; white-space: nowrap;';
+            previewSpan.textContent = '—';
+
+            inputRow.appendChild(inp);
+            inputRow.appendChild(pctSpan);
+            inputRow.appendChild(previewSpan);
+
+            card.appendChild(topRow);
+            card.appendChild(inputRow);
+            grid.appendChild(card);
+        });
+
+        window.filterSOCSurchargeGrid();
+        window.updateSOCSurchargeLiveExample();
+    };
+
+    window.updateSOCSurchargeLiveExample = function() {
+        const grid = document.getElementById('soc-surcharge-grid');
+        const summaryEl = document.getElementById('soc-surcharge-live-example');
+        const roundingRule = document.getElementById('soc-surcharge-rounding')?.value || '1';
+        if (!grid) return;
+
+        const sampleBase = 1000;
+        const activeSamples = [];
+        grid.querySelectorAll('.soc-surcharge-card-item').forEach(card => {
+            const inp = card.querySelector('.soc-surcharge-pct-input');
+            const prev = card.querySelector('.soc-surcharge-item-preview');
+            if (!inp || !prev) return;
+            const raw = inp.value.trim();
+            if (raw === '' || isNaN(parseFloat(raw))) {
+                prev.textContent = '—';
+                prev.style.color = 'var(--text-muted)';
+                card.style.borderColor = 'var(--border)';
+                return;
+            }
+            const pct = parseFloat(raw);
+            const calc = roundSurchargeRate(sampleBase * (1 + pct / 100), roundingRule);
+            const sign = pct > 0 ? '+' : '';
+            prev.textContent = `₹1k → ₹${calc.toLocaleString('en-IN')}`;
+            prev.style.color = pct > 0 ? '#f59e0b' : (pct < 0 ? '#38bdf8' : '#10b981');
+            card.style.borderColor = 'rgba(245, 158, 11, 0.45)';
+            activeSamples.push(`${inp.getAttribute('data-bed-label')} (${sign}${pct}% = ₹${calc.toLocaleString('en-IN')})`);
+        });
+
+        if (summaryEl) {
+            if (activeSamples.length > 0) {
+                const shown = activeSamples.slice(0, 4).join(' · ');
+                const extra = activeSamples.length > 4 ? ` · +${activeSamples.length - 4} more` : '';
+                summaryEl.innerHTML = `<strong style="color: #f59e0b;">Live ₹1,000 Preview (${activeSamples.length} wards active):</strong> ${escapeHtml(shown + extra)}`;
+            } else {
+                summaryEl.innerHTML = `Tip: Leave a bed's % blank to skip generating that bed; enter <strong>0</strong> to copy Base Rate as-is; enter <strong>25</strong> for +25% (₹1,000 → ₹1,250); negative values like <strong>-10</strong> apply a 10% reduction.`;
+            }
+        }
+    };
+
+    window.filterSOCSurchargeGrid = function() {
+        const searchInp = document.getElementById('soc-surcharge-bed-search');
+        const grid = document.getElementById('soc-surcharge-grid');
+        if (!grid) return;
+        const q = (searchInp ? searchInp.value : '').trim().toLowerCase();
+        grid.querySelectorAll('.soc-surcharge-card-item').forEach(card => {
+            const hay = card.getAttribute('data-bed-search') || '';
+            card.style.display = (!q || hay.includes(q)) ? 'flex' : 'none';
+        });
+    };
+
+    window.saveSOCSurchargePreset = function() {
+        const grid = document.getElementById('soc-surcharge-grid');
+        if (!grid) return;
+        const uCode = window.getActiveBedCategoryUnitCode();
+        const rules = {};
+        let count = 0;
+        grid.querySelectorAll('.soc-surcharge-pct-input').forEach(inp => {
+            const key = inp.getAttribute('data-bed-key');
+            const raw = inp.value.trim();
+            if (key && raw !== '' && !isNaN(parseFloat(raw))) {
+                rules[key] = parseFloat(raw);
+                count++;
+            }
+        });
+        const payload = {
+            unit_code: uCode,
+            mode: document.getElementById('soc-surcharge-mode')?.value || 'fill_missing',
+            rounding: document.getElementById('soc-surcharge-rounding')?.value || '1',
+            skip_depts: document.getElementById('soc-surcharge-skip-depts')?.value || '',
+            rules: rules,
+            saved_at: new Date().toISOString()
+        };
+        try {
+            localStorage.setItem(getSOCSurchargePresetStorageKey(uCode), JSON.stringify(payload));
+            showToast(`Saved ${count} bed surcharge rule(s) as preset for ${String(uCode || '').toUpperCase()}.`, 'success');
+        } catch (e) {
+            showToast('Could not save surcharge preset to browser storage.', 'error');
+        }
+    };
+
+    window.clearSOCSurchargeInputs = function() {
+        const grid = document.getElementById('soc-surcharge-grid');
+        if (!grid) return;
+        grid.querySelectorAll('.soc-surcharge-pct-input').forEach(inp => { inp.value = ''; });
+        window.updateSOCSurchargeLiveExample();
+    };
+
+    window.onSOCSurchargeScopeChanged = function() {
+        const scopeSel = document.getElementById('soc-surcharge-scope-mode');
+        const pickerWrap = document.getElementById('soc-surcharge-target-picker-wrap');
+        if (!pickerWrap) return;
+        const mode = scopeSel ? scopeSel.value : 'all';
+        pickerWrap.style.display = (mode === 'all') ? 'none' : 'flex';
+        if (mode !== 'all') {
+            window.renderSOCSurchargeTargetPills();
+        }
+    };
+
+    window.renderSOCSurchargeTargetPills = function() {
+        const container = document.getElementById('soc-surcharge-target-pills');
+        const scopeMode = document.getElementById('soc-surcharge-scope-mode')?.value || 'all';
+        if (!container) return;
+
+        // Preserve currently checked pills across re-renders
+        const prevChecked = new Set();
+        container.querySelectorAll('input.soc-surcharge-target-chk:checked').forEach(cb => {
+            prevChecked.add(cb.getAttribute('data-target-kind') + '::' + cb.value);
+        });
+
+        container.innerHTML = '';
+        const recs = (socParsedResult && Array.isArray(socParsedResult.records)) ? socParsedResult.records : [];
+        if (recs.length === 0) {
+            container.innerHTML = '<span style="font-size: 0.72rem; color: var(--text-muted); font-style: italic;">Upload &amp; parse an SOC file to auto-list its Departments and Service Types here.</span>';
+            window.updateSOCSurchargeTargetCount();
+            return;
+        }
+
+        const deptCounts = new Map();
+        const catCounts = new Map();
+        recs.forEach(r => {
+            const d = String(r.department || '').trim();
+            const c = String(r.category || '').trim();
+            if (d) deptCounts.set(d, (deptCounts.get(d) || 0) + 1);
+            if (c) catCounts.set(c, (catCounts.get(c) || 0) + 1);
+        });
+
+        const entries = [];
+        if (scopeMode === 'include_departments' || scopeMode === 'include_both') {
+            Array.from(deptCounts.entries())
+                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                .forEach(([val, cnt]) => entries.push({ kind: 'dept', label: val, count: cnt }));
+        }
+        if (scopeMode === 'include_categories' || scopeMode === 'include_both') {
+            Array.from(catCounts.entries())
+                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                .forEach(([val, cnt]) => entries.push({ kind: 'cat', label: val, count: cnt }));
+        }
+
+        if (entries.length === 0) {
+            container.innerHTML = '<span style="font-size: 0.72rem; color: var(--text-muted); font-style: italic;">No Departments / Service Types found in this file. Map a Department or Category column above, or use the keyword box below.</span>';
+            window.updateSOCSurchargeTargetCount();
+            return;
+        }
+
+        entries.forEach(entry => {
+            const lbl = document.createElement('label');
+            lbl.className = 'soc-surcharge-target-pill';
+            lbl.setAttribute('data-target-search', (entry.label + ' ' + entry.kind).toLowerCase());
+            const keyId = entry.kind + '::' + entry.label.toUpperCase();
+            const isChecked = prevChecked.has(keyId);
+            lbl.style.cssText = `display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.22rem 0.55rem; border-radius: 999px; font-size: 0.71rem; font-weight: 700; cursor: pointer; user-select: none; border: 1px solid ${isChecked ? 'rgba(99, 102, 241, 0.65)' : 'var(--border)'}; background: ${isChecked ? 'rgba(99, 102, 241, 0.2)' : 'var(--bg-card)'}; color: var(--text-main);`;
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.className = 'soc-surcharge-target-chk';
+            cb.value = entry.label.toUpperCase();
+            cb.setAttribute('data-target-kind', entry.kind);
+            cb.setAttribute('data-target-display', entry.label);
+            cb.checked = isChecked;
+            cb.style.cssText = 'accent-color: #6366f1; margin: 0;';
+            cb.onchange = function() {
+                lbl.style.borderColor = cb.checked ? 'rgba(99, 102, 241, 0.65)' : 'var(--border)';
+                lbl.style.background = cb.checked ? 'rgba(99, 102, 241, 0.2)' : 'var(--bg-card)';
+                window.updateSOCSurchargeTargetCount();
+            };
+
+            const kindTag = (scopeMode === 'include_both')
+                ? `<span style="font-size: 0.6rem; opacity: 0.75; color: ${entry.kind === 'dept' ? '#818cf8' : '#f59e0b'};">${entry.kind === 'dept' ? 'DEPT' : 'TYPE'}</span>`
+                : '';
+
+            const textSpan = document.createElement('span');
+            textSpan.innerHTML = `${kindTag} ${escapeHtml(entry.label)} <span style="opacity: 0.65; font-weight: 600;">(${entry.count.toLocaleString('en-IN')})</span>`;
+
+            lbl.appendChild(cb);
+            lbl.appendChild(textSpan);
+            container.appendChild(lbl);
+        });
+
+        window.filterSOCSurchargeTargets();
+        window.updateSOCSurchargeTargetCount();
+    };
+
+    window.filterSOCSurchargeTargets = function() {
+        const searchInp = document.getElementById('soc-surcharge-target-search');
+        const container = document.getElementById('soc-surcharge-target-pills');
+        if (!container) return;
+        const q = (searchInp ? searchInp.value : '').trim().toLowerCase();
+        container.querySelectorAll('.soc-surcharge-target-pill').forEach(pill => {
+            const hay = pill.getAttribute('data-target-search') || '';
+            pill.style.display = (!q || hay.includes(q)) ? 'inline-flex' : 'none';
+        });
+    };
+
+    window.toggleAllSOCSurchargeTargets = function(selectAll) {
+        const container = document.getElementById('soc-surcharge-target-pills');
+        if (!container) return;
+        container.querySelectorAll('.soc-surcharge-target-pill').forEach(pill => {
+            if (pill.style.display === 'none') return;
+            const cb = pill.querySelector('input.soc-surcharge-target-chk');
+            if (!cb) return;
+            cb.checked = !!selectAll;
+            pill.style.borderColor = cb.checked ? 'rgba(99, 102, 241, 0.65)' : 'var(--border)';
+            pill.style.background = cb.checked ? 'rgba(99, 102, 241, 0.2)' : 'var(--bg-card)';
+        });
+        window.updateSOCSurchargeTargetCount();
+    };
+
+    window.updateSOCSurchargeTargetCount = function() {
+        const countEl = document.getElementById('soc-surcharge-target-selected-count');
+        const container = document.getElementById('soc-surcharge-target-pills');
+        if (!countEl || !container) return;
+        const checked = container.querySelectorAll('input.soc-surcharge-target-chk:checked').length;
+        countEl.textContent = `(${checked} selected · Multi-pass supported: apply different % per dept/type!)`;
+    };
+
+    function renderSOCSurchargePassesSummary() {
+        const strip = document.getElementById('soc-surcharge-passes-summary');
+        if (!strip) return;
+        const passes = socParsedResult && socParsedResult._appliedSurchargeMeta && Array.isArray(socParsedResult._appliedSurchargeMeta.passes)
+            ? socParsedResult._appliedSurchargeMeta.passes
+            : [];
+        if (passes.length === 0) {
+            strip.style.display = 'none';
+            strip.innerHTML = '';
+            return;
+        }
+        strip.style.display = 'flex';
+        const chipsHtml = passes.map((p, i) => {
+            const ruleSummary = Object.entries(p.rules || {}).slice(0, 3).map(([b, pct]) => `${b} ${pct > 0 ? '+' : ''}${pct}%`).join(', ');
+            const moreCnt = Object.keys(p.rules || {}).length - 3;
+            const moreText = moreCnt > 0 ? ` +${moreCnt} more` : '';
+            return `<span style="background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); color: var(--text-main); border-radius: 6px; padding: 0.16rem 0.5rem; font-size: 0.69rem; font-weight: 700;">#${i + 1} ${escapeHtml(p.scope_label)}: ${escapeHtml(ruleSummary + moreText)} (${(p.updated_records || 0).toLocaleString('en-IN')} items)</span>`;
+        }).join('');
+        strip.innerHTML = `<strong style="color: #10b981; font-size: 0.7rem;">Applied Passes:</strong> ${chipsHtml}`;
+    }
+
+    function applySurchargesToSOCResult(resultObj, surchargeConfig) {
+        if (!resultObj || !Array.isArray(resultObj.records) || resultObj.records.length === 0) {
+            return { ok: false, error: 'No parsed SOC records available. Upload and parse an Excel/PDF SOC file first.' };
+        }
+        const rules = Array.isArray(surchargeConfig?.rules) ? surchargeConfig.rules : [];
+        if (rules.length === 0) {
+            return { ok: false, error: 'Enter at least one bed surcharge % (e.g. 0, 20, 25) before applying.' };
+        }
+
+        const mode = surchargeConfig.mode || 'fill_missing';
+        const rounding = surchargeConfig.rounding || '1';
+        const scopeMode = surchargeConfig.scope_mode || 'all';
+        const selectedDepts = new Set((surchargeConfig.selected_departments || []).map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
+        const selectedCats = new Set((surchargeConfig.selected_categories || []).map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
+        const customTokens = String(surchargeConfig.include_custom || '')
+            .split(',')
+            .map(s => s.trim().toUpperCase())
+            .filter(Boolean);
+        const skipTokens = String(surchargeConfig.skip_depts || '')
+            .split(',')
+            .map(s => s.trim().toUpperCase())
+            .filter(Boolean);
+
+        if (scopeMode !== 'all' && selectedDepts.size === 0 && selectedCats.size === 0 && customTokens.length === 0) {
+            return { ok: false, error: 'Select at least one Department / Service Type pill (or enter a keyword match) for the chosen Target Scope.' };
+        }
+
+        // Save immutable pre-surcharge snapshot once so re-applying never compounds & Undo is exact
+        if (!resultObj._preSurchargeSnapshot) {
+            resultObj._preSurchargeSnapshot = resultObj.records.map(r => ({
+                standard_rate: r.standard_rate,
+                opd_rate: r.opd_rate,
+                ipd_rate: r.ipd_rate,
+                sharing_4: r.sharing_4,
+                sharing_2: r.sharing_2,
+                single: r.single,
+                executive: r.executive,
+                suite: r.suite,
+                icu: r.icu,
+                has_room_rates: !!r.has_room_rates,
+                rates: r.rates ? { ...r.rates } : {},
+                bed_rates: r.bed_rates ? { ...r.bed_rates } : {}
+            }));
+        }
+
+        const snapshots = resultObj._preSurchargeSnapshot;
+        let updatedRecords = 0;
+        let skippedFlatRecords = 0;
+        let skippedOutOfScopeRecords = 0;
+        let skippedNoBaseRecords = 0;
+        let generatedCells = 0;
+
+        const matchesTargetScope = (rec) => {
+            if (scopeMode === 'all') return true;
+            const deptUp = String(rec.department || '').trim().toUpperCase();
+            const catUp = String(rec.category || '').trim().toUpperCase();
+            const deptExact = selectedDepts.size > 0 && deptUp && selectedDepts.has(deptUp);
+            const catExact = selectedCats.size > 0 && catUp && selectedCats.has(catUp);
+            const deptCustom = customTokens.length > 0 && deptUp && customTokens.some(tok => deptUp.includes(tok));
+            const catCustom = customTokens.length > 0 && catUp && customTokens.some(tok => catUp.includes(tok));
+
+            if (scopeMode === 'include_departments') return deptExact || deptCustom;
+            if (scopeMode === 'include_categories') return catExact || catCustom;
+            return deptExact || catExact || deptCustom || catCustom;
+        };
+
+        for (let i = 0; i < resultObj.records.length; i++) {
+            const rec = resultObj.records[i];
+            const snap = snapshots[i];
+            if (!rec || !snap) continue;
+
+            // In scoped mode, leave out-of-scope records completely untouched (enables multi-pass per Dept / Service Type!)
+            if (!matchesTargetScope(rec)) {
+                skippedOutOfScopeRecords++;
+                continue;
+            }
+
+            // Reset ONLY matched target rows back to pre-surcharge snapshot (prevents double-compounding on re-apply!)
+            rec.standard_rate = snap.standard_rate;
+            rec.opd_rate = snap.opd_rate;
+            rec.ipd_rate = snap.ipd_rate;
+            rec.sharing_4 = snap.sharing_4;
+            rec.sharing_2 = snap.sharing_2;
+            rec.single = snap.single;
+            rec.executive = snap.executive;
+            rec.suite = snap.suite;
+            rec.icu = snap.icu;
+            rec.has_room_rates = !!snap.has_room_rates;
+            rec.rates = { ...snap.rates };
+            rec.bed_rates = { ...snap.bed_rates };
+
+            // Check skip departments / categories
+            if (skipTokens.length > 0) {
+                const deptUp = String(rec.department || '').toUpperCase();
+                const catUp = String(rec.category || '').toUpperCase();
+                const shouldSkip = skipTokens.some(tok => (deptUp && deptUp.includes(tok)) || (catUp && catUp.includes(tok)));
+                if (shouldSkip) {
+                    skippedFlatRecords++;
+                    continue;
+                }
+            }
+
+            // Determine Base Rate from original snapshot
+            const candidateBases = [snap.standard_rate, snap.opd_rate, snap.sharing_4, snap.ipd_rate];
+            let baseRate = null;
+            for (const c of candidateBases) {
+                if (typeof c === 'number' && !isNaN(c) && c > 0) {
+                    baseRate = c;
+                    break;
+                }
+            }
+            if (baseRate === null) {
+                skippedNoBaseRecords++;
+                continue;
+            }
+
+            if (rec.standard_rate === null || rec.standard_rate === undefined) {
+                rec.standard_rate = baseRate;
+            }
+
+            let rowChanged = false;
+            for (let rIdx = 0; rIdx < rules.length; rIdx++) {
+                const rule = rules[rIdx];
+                const label = String(rule.label || '').trim();
+                if (!label) continue;
+                const upperLabel = label.toUpperCase();
+                const cleanLabel = normalizeBedKey(label);
+                const canonical = rule.canonicalField || null;
+
+                if (mode === 'fill_missing') {
+                    const hasExisting =
+                        (typeof snap.bed_rates[label] === 'number' && !isNaN(snap.bed_rates[label])) ||
+                        (typeof snap.rates[upperLabel] === 'number' && !isNaN(snap.rates[upperLabel])) ||
+                        (typeof snap.rates[cleanLabel] === 'number' && !isNaN(snap.rates[cleanLabel])) ||
+                        (canonical && typeof snap[canonical] === 'number' && !isNaN(snap[canonical]));
+                    if (hasExisting) continue;
+                }
+
+                const computed = roundSurchargeRate(baseRate * (1 + rule.pct / 100), rounding);
+                if (computed === null) continue;
+
+                rec.bed_rates[label] = computed;
+                rec.rates[upperLabel] = computed;
+                if (cleanLabel) rec.rates[cleanLabel] = computed;
+
+                if (Array.isArray(rule.aliases)) {
+                    rule.aliases.forEach(al => {
+                        const alUp = String(al || '').toUpperCase().trim();
+                        const alNorm = normalizeBedKey(alUp);
+                        if (alUp && (mode === 'overwrite' || rec.rates[alUp] === undefined)) {
+                            rec.rates[alUp] = computed;
+                        }
+                        if (alNorm && (mode === 'overwrite' || rec.rates[alNorm] === undefined)) {
+                            rec.rates[alNorm] = computed;
+                        }
+                    });
+                }
+
+                if (canonical && (mode === 'overwrite' || rec[canonical] === null || rec[canonical] === undefined)) {
+                    rec[canonical] = computed;
+                }
+
+                rowChanged = true;
+                generatedCells++;
+            }
+
+            if (rowChanged) {
+                rec.has_room_rates = true;
+                updatedRecords++;
+            }
+        }
+
+        const rulesMap = {};
+        rules.forEach(r => { rulesMap[r.label] = r.pct; });
+
+        const targetLabels = [
+            ...Array.from(selectedDepts),
+            ...Array.from(selectedCats),
+            ...customTokens
+        ];
+        const scopeLabel = (scopeMode === 'all')
+            ? 'All Depts & Types'
+            : (targetLabels.slice(0, 2).join(', ') + (targetLabels.length > 2 ? ` +${targetLabels.length - 2}` : ''));
+
+        const passRecord = {
+            scope_mode: scopeMode,
+            scope_label: scopeLabel,
+            selected_departments: Array.from(selectedDepts),
+            selected_categories: Array.from(selectedCats),
+            include_custom: customTokens,
+            mode: mode,
+            rounding: rounding,
+            skip_departments: skipTokens,
+            rules: rulesMap,
+            updated_records: updatedRecords,
+            applied_at: new Date().toISOString()
+        };
+
+        const priorPasses = (scopeMode === 'all')
+            ? []
+            : (resultObj._appliedSurchargeMeta && Array.isArray(resultObj._appliedSurchargeMeta.passes)
+                ? resultObj._appliedSurchargeMeta.passes.filter(p => p.scope_label !== scopeLabel)
+                : []);
+
+        const allPasses = [...priorPasses, passRecord];
+
+        resultObj._appliedSurchargeMeta = {
+            mode: mode,
+            rounding: rounding,
+            scope_mode: scopeMode,
+            skip_departments: skipTokens,
+            rules: rulesMap,
+            passes: allPasses,
+            updated_records: updatedRecords,
+            skipped_flat_records: skippedFlatRecords,
+            skipped_out_of_scope_records: skippedOutOfScopeRecords,
+            skipped_no_base_records: skippedNoBaseRecords,
+            generated_cells: generatedCells,
+            applied_at: passRecord.applied_at
+        };
+
+        return {
+            ok: true,
+            scopeLabel,
+            passCount: allPasses.length,
+            updatedRecords,
+            skippedFlatRecords,
+            skippedOutOfScopeRecords,
+            skippedNoBaseRecords,
+            generatedCells,
+            wardCount: rules.length
+        };
+    }
+
+    function undoSurchargesOnSOCResult(resultObj) {
+        if (!resultObj || !Array.isArray(resultObj._preSurchargeSnapshot)) {
+            return false;
+        }
+        const snapshots = resultObj._preSurchargeSnapshot;
+        for (let i = 0; i < resultObj.records.length; i++) {
+            const rec = resultObj.records[i];
+            const snap = snapshots[i];
+            if (!rec || !snap) continue;
+            rec.standard_rate = snap.standard_rate;
+            rec.opd_rate = snap.opd_rate;
+            rec.ipd_rate = snap.ipd_rate;
+            rec.sharing_4 = snap.sharing_4;
+            rec.sharing_2 = snap.sharing_2;
+            rec.single = snap.single;
+            rec.executive = snap.executive;
+            rec.suite = snap.suite;
+            rec.icu = snap.icu;
+            rec.has_room_rates = !!snap.has_room_rates;
+            rec.rates = { ...snap.rates };
+            rec.bed_rates = { ...snap.bed_rates };
+        }
+        delete resultObj._preSurchargeSnapshot;
+        delete resultObj._appliedSurchargeMeta;
+        return true;
+    }
+
+    window.applySOCBaseRateSurcharges = function() {
+        if (!socParsedResult || !Array.isArray(socParsedResult.records) || socParsedResult.records.length === 0) {
+            showToast('Upload and parse an SOC Excel/PDF file first before applying bed surcharges.', 'warning');
+            return;
+        }
+        const grid = document.getElementById('soc-surcharge-grid');
+        if (!grid) return;
+
+        const rules = [];
+        grid.querySelectorAll('.soc-surcharge-pct-input').forEach(inp => {
+            const raw = inp.value.trim();
+            if (raw === '' || isNaN(parseFloat(raw))) return;
+            let aliases = [];
+            try { aliases = JSON.parse(inp.getAttribute('data-aliases') || '[]'); } catch (e) {}
+            rules.push({
+                key: inp.getAttribute('data-bed-key') || '',
+                label: inp.getAttribute('data-bed-label') || '',
+                canonicalField: inp.getAttribute('data-canonical') || null,
+                aliases: aliases,
+                pct: parseFloat(raw)
+            });
+        });
+
+        const scopeMode = document.getElementById('soc-surcharge-scope-mode')?.value || 'all';
+        const selectedDepts = [];
+        const selectedCats = [];
+        const pillsWrap = document.getElementById('soc-surcharge-target-pills');
+        if (pillsWrap && scopeMode !== 'all') {
+            pillsWrap.querySelectorAll('input.soc-surcharge-target-chk:checked').forEach(cb => {
+                const kind = cb.getAttribute('data-target-kind');
+                if (kind === 'dept') selectedDepts.push(cb.value);
+                else if (kind === 'cat') selectedCats.push(cb.value);
+            });
+        }
+
+        const outcome = applySurchargesToSOCResult(socParsedResult, {
+            mode: document.getElementById('soc-surcharge-mode')?.value || 'fill_missing',
+            rounding: document.getElementById('soc-surcharge-rounding')?.value || '1',
+            scope_mode: scopeMode,
+            selected_departments: selectedDepts,
+            selected_categories: selectedCats,
+            include_custom: document.getElementById('soc-surcharge-include-custom')?.value || '',
+            skip_depts: document.getElementById('soc-surcharge-skip-depts')?.value || '',
+            rules: rules
+        });
+
+        if (!outcome.ok) {
+            showToast(outcome.error, 'warning');
+            return;
+        }
+
+        const undoBtn = document.getElementById('btn-undo-soc-surcharge');
+        const badge = document.getElementById('soc-surcharge-applied-badge');
+        if (undoBtn) undoBtn.style.display = 'inline-flex';
+        if (badge) {
+            badge.textContent = outcome.passCount > 1
+                ? `✓ Surcharges Applied (${outcome.passCount} Passes)`
+                : `✓ Surcharges Applied (${outcome.wardCount} wards)`;
+            badge.style.display = 'inline-block';
+        }
+
+        renderSOCSurchargePassesSummary();
+        renderSOCPreviewTable();
+        refreshSOCJsonPreview(socParsedResult);
+
+        const skipNote = outcome.skippedFlatRecords > 0 ? `, ${outcome.skippedFlatRecords.toLocaleString('en-IN')} flat-dept skipped` : '';
+        const scopeNote = scopeMode !== 'all' ? ` [${outcome.scopeLabel}]` : '';
+        showToast(`Generated ${outcome.wardCount} ward column(s) across ${outcome.updatedRecords.toLocaleString('en-IN')} items${scopeNote}${skipNote}! Ready to Preview, Export Excel, or Download JSON.`, 'success');
+    };
+
+    window.undoSOCBaseRateSurcharges = function() {
+        if (!undoSurchargesOnSOCResult(socParsedResult)) {
+            showToast('No applied surcharges to undo.', 'info');
+            return;
+        }
+        const undoBtn = document.getElementById('btn-undo-soc-surcharge');
+        const badge = document.getElementById('soc-surcharge-applied-badge');
+        if (undoBtn) undoBtn.style.display = 'none';
+        if (badge) badge.style.display = 'none';
+
+        renderSOCSurchargePassesSummary();
+        renderSOCPreviewTable();
+        refreshSOCJsonPreview(socParsedResult);
+        showToast('Reverted all generated surcharge rates back to original parsed Excel rates.', 'info');
     };
 
     function reapplyCustomMappings() {
@@ -20772,6 +22236,14 @@ Claims & Billing Assurance Desk
             source_file: socActiveFile ? socActiveFile.name : socName,
             uploaded_by: uploadedBy,
             bed_categories: Array.from(detectedBeds),
+            ...(socParsedResult._appliedSurchargeMeta ? { surcharge_rules: socParsedResult._appliedSurchargeMeta } : {}),
+            ...(() => {
+                const liveRules = (typeof collectSOCUnitBillingRulesFromUI === 'function' ? collectSOCUnitBillingRulesFromUI(folderCode) : null)
+                    || (typeof window.getUnitBillingRules === 'function' ? window.getUnitBillingRules(folderCode) : null);
+                return (liveRules && ((liveRules.pct_rules || []).length > 0 || (liveRules.bed_ot_map || []).length > 0))
+                    ? { billing_relationship_rules: liveRules }
+                    : {};
+            })(),
             total_records: compactRecords.length,
             extracted_at: new Date().toISOString()
         };
@@ -22267,9 +23739,14 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
             clauseRef = 'Apollo Contract Recovery Protocol & Minimum Base Rate Clause 7.2';
         } else if (row.status === 'Not Found in Master') {
             varianceBadgeClass = 'diff-delta-danger';
-            statusPillClass = 'badge-danger';
-            rootCauseDesc = 'Service code or description does not map to any active SOC template. Manual rate justification required.';
+            statusPillClass = 'badge-notfound';
+            rootCauseDesc = 'Service code or exact Service Name does not match any active SOC master entry. Highlighted as Not Found in Master.';
             clauseRef = 'Unlisted Procedure Prior-Authorization Requirement (Clause 11)';
+        } else if (row.status === 'Bed Category Not in SOC') {
+            varianceBadgeClass = 'diff-delta-warning';
+            statusPillClass = 'badge-bed-unmapped';
+            rootCauseDesc = 'Service exists in SOC, but the billed Bed / Ward Category is not defined in SOC columns (Strict Bed Matching enforced — no nearby fallback).';
+            clauseRef = 'Strict Bed-Category Tariff Mapping Policy';
         } else if (row.status && row.status.startsWith('Ignored')) {
             statusPillClass = 'badge-gray';
             rootCauseDesc = `Item excluded from standard tariff validation (${row.status}).`;

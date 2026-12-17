@@ -792,6 +792,26 @@
             border: 1px solid var(--border);
         }
 
+        .badge-notfound {
+            background-color: rgba(217, 70, 239, 0.15);
+            color: #d946ef;
+            border: 1px solid rgba(217, 70, 239, 0.45);
+        }
+
+        .badge-bed-unmapped {
+            background-color: rgba(234, 88, 12, 0.15);
+            color: #ea580c;
+            border: 1px solid rgba(234, 88, 12, 0.45);
+        }
+
+        tr.notfound-row td {
+            background-color: rgba(217, 70, 239, 0.04);
+        }
+
+        tr.bed-unmapped-row td {
+            background-color: rgba(234, 88, 12, 0.045);
+        }
+
         /* Discrepancy row styling */
         tr.discrepancy-row td {
             background-color: rgba(239, 68, 68, 0.03);
@@ -1544,6 +1564,7 @@
         .filter-brick.brick-overcharged::before { background-color: var(--danger); }
         .filter-brick.brick-undercharged::before { background-color: var(--warning); }
         .filter-brick.brick-notfound::before { background-color: #d946ef; } /* Purple/magenta */
+        .filter-brick.brick-bednotfound::before { background-color: #ea580c; } /* Deep orange */
         .filter-brick.brick-ignored::before { background-color: #6b7280; } /* Gray */
         .filter-brick.brick-errors::before { background-color: var(--danger); }
 
@@ -1557,6 +1578,7 @@
         .filter-brick.active.brick-overcharged { border-color: var(--danger); box-shadow: 0 0 10px rgba(239, 68, 68, 0.15); }
         .filter-brick.active.brick-undercharged { border-color: var(--warning); box-shadow: 0 0 10px rgba(245, 158, 11, 0.15); }
         .filter-brick.active.brick-notfound { border-color: #d946ef; box-shadow: 0 0 10px rgba(217, 70, 239, 0.15); }
+        .filter-brick.active.brick-bednotfound { border-color: #ea580c; box-shadow: 0 0 10px rgba(234, 88, 12, 0.18); }
         .filter-brick.active.brick-ignored { border-color: #6b7280; box-shadow: 0 0 10px rgba(107, 114, 128, 0.15); }
         .filter-brick.active.brick-errors { border-color: var(--danger); box-shadow: 0 0 10px rgba(239, 68, 68, 0.15); }
 
