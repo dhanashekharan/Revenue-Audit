@@ -5504,14 +5504,16 @@
         const billSTNorm = normSTKey(billServiceTypeName);
 
         // 1. Check composite (ID || ServiceTypeName) index first for duplicate-ID items (e.g. Navi Mumbai Cathlab 169393)
+        const billNameStrict = billServiceName ? normalizeStrictName(billServiceName) : '';
         if (billSTNorm && socMap.__byIdAndType) {
             for (const k of keyOrder) {
                 const compList = socMap.__byIdAndType[k + '||' + billSTNorm];
                 if (Array.isArray(compList) && compList.length > 0) {
-                    if (!strictNameVerify || !billServiceName) return compList[0];
-                    for (const cand of compList) {
-                        if (verifyStrictServiceMatch(cand, billServiceName, billServiceTypeName).ok) return cand;
+                    if (billNameStrict && compList.length > 1) {
+                        const exactNameHit = compList.find(c => normalizeStrictName(c.name || '') === billNameStrict);
+                        if (exactNameHit) return exactNameHit;
                     }
+                    return compList[0];
                 }
             }
         }
@@ -5531,22 +5533,15 @@
         }
 
         if (candidates.length === 0) return null;
-        if (!strictNameVerify || !billServiceName) return candidates[0];
 
-        // 3. Strict Name + ServiceType verification across all candidates matching that Service ID
-        let firstMismatch = null;
-        for (const cand of candidates) {
-            const chk = verifyStrictServiceMatch(cand, billServiceName, billServiceTypeName);
-            if (chk.ok) return cand;
-            if (!firstMismatch) firstMismatch = { ...chk, candidate: cand };
+        // 3. Tier-1 Service ID Match Rule:
+        //    If Service ID matches in SOC, accept it (no compulsion that ServiceName or ServiceTypeName match, e.g. A350 Investigations vs Outsource Investigations).
+        //    When multiple SOC entries share the same ID, prefer one matching ServiceName (if any), else return the primary ID match.
+        if (candidates.length > 1 && billNameStrict) {
+            const exactNameHit = candidates.find(c => normalizeStrictName(c.name || '') === billNameStrict);
+            if (exactNameHit) return exactNameHit;
         }
-        return {
-            __strictMismatch: true,
-            reasonCode: firstMismatch.reasonCode,
-            matchedSocName: firstMismatch.socName || '',
-            matchedSocType: firstMismatch.socType || '',
-            candidate: firstMismatch.candidate
-        };
+        return candidates[0];
     }
 
     // Strict dynamic bed & ICU rate resolver for uploaded/deployed hospital SOCs (Zero fuzzy/nearby fallbacks!)
@@ -8927,16 +8922,22 @@
                                 expectedTariff = null;
                             }
 
-                            // Strict canonical exact ServiceName match on activeSOC (O(1) indexed, NO fuzzy/token-stripping/cross-unit fallback!)
+                            // Tier 2 (only if Service ID did NOT match): Strict canonical exact ServiceName match on activeSOC (O(1) indexed, NO fuzzy/token-stripping/cross-unit fallback!)
                             if (expectedTariff === null && !bedNotFoundInSOC) {
                                 const strictBillName = normalizeStrictName(serviceName);
                                 let descMatches = [];
                                 if (strictBillName) {
+                                    let rawDesc = [];
                                     if (resolvedSOCMap && resolvedSOCMap.__byStrictName) {
-                                        const indexed = resolvedSOCMap.__byStrictName[strictBillName] || [];
-                                        descMatches = indexed.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                        rawDesc = resolvedSOCMap.__byStrictName[strictBillName] || [];
                                     } else if (Array.isArray(activeSOC)) {
-                                        descMatches = activeSOC.filter(x => x && normalizeStrictName(x.name || '') === strictBillName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                        rawDesc = activeSOC.filter(x => x && normalizeStrictName(x.name || '') === strictBillName);
+                                    }
+                                    if (rawDesc.length > 1 && serviceTypeName) {
+                                        const stMatched = rawDesc.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                        descMatches = stMatched.length > 0 ? stMatched : rawDesc;
+                                    } else {
+                                        descMatches = rawDesc;
                                     }
                                 }
 
@@ -9058,12 +9059,16 @@
 
                             if (!fbMatch && serviceName) {
                                 const strictBillName = normalizeStrictName(serviceName);
-                                let descMatches = [];
+                                let rawDescFb = [];
                                 if (fbCand.map && fbCand.map.__byStrictName) {
-                                    const indexedFb = fbCand.map.__byStrictName[strictBillName] || [];
-                                    descMatches = indexedFb.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                    rawDescFb = fbCand.map.__byStrictName[strictBillName] || [];
                                 } else if (Array.isArray(fbCand.array)) {
-                                    descMatches = fbCand.array.filter(x => x && normalizeStrictName(x.name || '') === strictBillName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                    rawDescFb = fbCand.array.filter(x => x && normalizeStrictName(x.name || '') === strictBillName);
+                                }
+                                let descMatches = rawDescFb;
+                                if (rawDescFb.length > 1 && serviceTypeName) {
+                                    const stMatchedFb = rawDescFb.filter(x => verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
+                                    if (stMatchedFb.length > 0) descMatches = stMatchedFb;
                                 }
                                 if (descMatches.length > 0) {
                                     const fbDescSlabs = descMatches.some(x => (x.from_unit !== null && x.from_unit !== undefined && x.from_unit !== '') || (x.to_unit !== null && x.to_unit !== undefined && x.to_unit !== ''));
@@ -13392,21 +13397,25 @@
             }
         }
 
-        // Tier 2: Strict canonical exact ServiceName match (NO alias='0', NO fuzzy 70% T3!)
+        // Tier 2 (only if Service ID did NOT match): Strict canonical exact ServiceName match (NO alias='0', NO fuzzy 70% T3!)
         if (serviceName) {
             const cleanName = normalizeStrictName(serviceName);
             if (activeSOCMap && activeSOCMap.__byStrictName && activeSOCMap.__byStrictName[cleanName]) {
                 const cands = activeSOCMap.__byStrictName[cleanName];
-                for (const c of cands) {
-                    if (verifyStrictServiceMatch(c, serviceName, serviceTypeName).ok) {
-                        return { item: c, tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
-                    }
+                if (cands.length > 0) {
+                    const preferred = (cands.length > 1 && serviceTypeName)
+                        ? cands.find(c => verifyStrictServiceMatch(c, serviceName, serviceTypeName).ok)
+                        : null;
+                    return { item: preferred || cands[0], tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
                 }
             }
             if (Array.isArray(activeSOC)) {
-                const nameMatch = activeSOC.find(x => x && normalizeStrictName(x.name || '') === cleanName && verifyStrictServiceMatch(x, serviceName, serviceTypeName).ok);
-                if (nameMatch) {
-                    return { item: nameMatch, tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
+                const exactMatches = activeSOC.filter(x => x && normalizeStrictName(x.name || '') === cleanName);
+                if (exactMatches.length > 0) {
+                    const preferred = (exactMatches.length > 1 && serviceTypeName)
+                        ? exactMatches.find(c => verifyStrictServiceMatch(c, serviceName, serviceTypeName).ok)
+                        : null;
+                    return { item: preferred || exactMatches[0], tier: "T2", explanation: "[SOC Match T2 Strict Exact Name]" };
                 }
             }
         }
@@ -14824,7 +14833,7 @@
         'Emergency Services', 'Equipment', 'Invasive Procedures', 'Investigations',
         'Medical Administration', 'Medical Services', 'Non Invasive Procedure',
         'Nursing and Hospitals Utilities', 'Nutritional and Functional Assessment Charges',
-        'OT Charges', 'Outsourced Investigation', 'Outsourced Investigations', 'Physiotherapy', 'Profile', 'Registration', 'Room Rent', 'Vaccination',
+        'OT Charges', 'Outsource Investigation', 'Outsource Investigations', 'Outsourced Investigation', 'Outsourced Investigations', 'Physiotherapy', 'Profile', 'Registration', 'Room Rent', 'Vaccination',
         // Excluded by default (16)
         'Cathlab Consumables', 'Consultation', 'Hospital services (others)', 'OT Consumables',
         'OT Pharmacy', 'Other Consumable', 'Package Charges', 'Professional Charges',
