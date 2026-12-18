@@ -4456,13 +4456,43 @@
 
     window.getApolloBedCategories = function(explicitUnit) {
         const uCode = window.getActiveBedCategoryUnitCode(explicitUnit);
-        // 1. Check unit-specific custom browser config first
+        const officialUnitCats = (window.APOLLO_UNIT_BED_CATEGORIES && Array.isArray(window.APOLLO_UNIT_BED_CATEGORIES[uCode]) && window.APOLLO_UNIT_BED_CATEGORIES[uCode].length > 0)
+            ? window.APOLLO_UNIT_BED_CATEGORIES[uCode]
+            : null;
+        // 1. Check unit-specific custom browser config first (auto-healing legacy auto-discovered cross-unit bed_* pollution!)
         try {
             const rawMap = localStorage.getItem('apollo_custom_bed_categories_by_unit_v1');
             if (rawMap) {
                 const parsedMap = JSON.parse(rawMap);
                 if (parsedMap && Array.isArray(parsedMap[uCode]) && parsedMap[uCode].length > 0) {
-                    return parsedMap[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+                    let storedList = parsedMap[uCode];
+                    if (officialUnitCats) {
+                        const officialKeys = new Set(officialUnitCats.map(c => c.key));
+                        const healedList = storedList.filter(c => {
+                            if (!c || !c.key) return false;
+                            if (officialKeys.has(c.key)) return true;
+                            if (c.manual === true) return true;
+                            // Preserve explicit user-added beds (which always carry _NNN timestamp suffix or explicit code)
+                            if (c.code || /_\d{3}$/.test(c.key)) return true;
+                            // Strip legacy auto-discovered bed_* columns accidentally persisted from other Excel uploads
+                            if (c.key.startsWith('bed_')) return false;
+                            return true;
+                        });
+                        if (healedList.length !== storedList.length) {
+                            const matchesOfficial = healedList.length === officialUnitCats.length &&
+                                healedList.every((c, idx) => c.key === officialUnitCats[idx].key && c.label === officialUnitCats[idx].label);
+                            if (matchesOfficial) {
+                                delete parsedMap[uCode];
+                            } else {
+                                parsedMap[uCode] = healedList;
+                            }
+                            try { localStorage.setItem('apollo_custom_bed_categories_by_unit_v1', JSON.stringify(parsedMap)); } catch (e2) {}
+                            storedList = healedList;
+                        }
+                    }
+                    if (storedList.length > 0) {
+                        return storedList.map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+                    }
                 }
             }
         } catch(e) {}
@@ -4471,8 +4501,8 @@
             return window.APOLLO_PUBLISHED_TARIFFS.custom_bed_categories_by_unit[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
         }
         // 3. Official MedMantra Unit-Wise Bed Categories (unit_bed_categories.js)
-        if (window.APOLLO_UNIT_BED_CATEGORIES && Array.isArray(window.APOLLO_UNIT_BED_CATEGORIES[uCode]) && window.APOLLO_UNIT_BED_CATEGORIES[uCode].length > 0) {
-            return window.APOLLO_UNIT_BED_CATEGORIES[uCode].map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
+        if (officialUnitCats) {
+            return officialUnitCats.map(c => ({ ...c, aliases: [...(c.aliases || [])] }));
         }
         return DEFAULT_APOLLO_BED_CATEGORIES.map(c => ({ ...c, aliases: [...c.aliases] }));
     };
@@ -20852,42 +20882,44 @@ Claims & Billing Assurance Desk
         bedGrid.innerHTML = '';
 
         const bedCats = window.getApolloBedCategories();
-        // Auto-include any dynamically discovered bed_* columns from Excel
+        // Keep dynamically discovered bed_* columns from this Excel file TEMPORARY (never auto-save to unit master / localStorage!)
         const existingKeys = new Set(bedCats.map(c => c.key));
-        let addedDiscovered = false;
+        const fileOnlyBedCats = [];
         for (const mKey in currentMapping) {
             if (mKey.startsWith('bed_') && !existingKeys.has(mKey) && currentMapping[mKey] >= 0) {
                 const hdrLabel = String(headers[currentMapping[mKey]] || mKey.replace(/^bed_/, '')).trim();
-                bedCats.push({
+                fileOnlyBedCats.push({
                     key: mKey,
                     label: hdrLabel,
                     canonicalField: /ICU|CRITICAL|INTENSIVE|ICCU|CCU|HDU|NICU|PICU/i.test(hdrLabel) ? 'icu' : null,
-                    aliases: [hdrLabel.toUpperCase()]
+                    aliases: [hdrLabel.toUpperCase()],
+                    _fileOnly: true
                 });
                 existingKeys.add(mKey);
-                addedDiscovered = true;
             }
         }
-        if (addedDiscovered) window.saveApolloBedCategories(bedCats);
 
-        bedCats.forEach((cat, idx) => {
+        const renderBedCard = (cat, idx, isFileOnly) => {
             const card = document.createElement('div');
             const isMapped = currentMapping[cat.key] !== undefined && currentMapping[cat.key] >= 0;
-            card.style.cssText = `background: var(--bg-card); border: 1px solid ${isMapped ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)'}; border-radius: 8px; padding: 0.55rem 0.65rem; display: flex; flex-direction: column; gap: 0.35rem;`;
+            card.style.cssText = `background: var(--bg-card); border: 1px solid ${isFileOnly ? 'rgba(245, 158, 11, 0.45)' : (isMapped ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)')}; border-radius: 8px; padding: 0.55rem 0.65rem; display: flex; flex-direction: column; gap: 0.35rem;`;
 
             const topRow = document.createElement('div');
             topRow.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;';
 
             const titleWrap = document.createElement('div');
             titleWrap.style.cssText = 'display: flex; align-items: center; gap: 0.35rem; overflow: hidden;';
-            titleWrap.innerHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: ${isMapped ? '#10b981' : 'var(--text-main)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(cat.label)}">${isMapped ? '✓ ' : ''}${escapeHtml(cat.label)}</span>`;
+            const tempPill = isFileOnly ? `<span style="font-size: 0.6rem; font-weight: 700; color: #f59e0b; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 4px; padding: 0 4px; flex-shrink: 0;" title="Detected in this Excel file only — not saved to unit template">From File</span>` : '';
+            titleWrap.innerHTML = `<span style="font-size: 0.74rem; font-weight: 800; color: ${isMapped ? '#10b981' : 'var(--text-main)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(cat.label)}">${isMapped ? '✓ ' : ''}${escapeHtml(cat.label)}</span>${tempPill}`;
 
             const btnRow = document.createElement('div');
             btnRow.style.cssText = 'display: flex; gap: 0.25rem; flex-shrink: 0;';
-            btnRow.innerHTML = `
-                <button type="button" onclick="window.editBedCategory(${idx})" style="background: rgba(99,102,241,0.14); color: #818cf8; border: 1px solid rgba(99,102,241,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Rename or edit bill aliases">✏️</button>
-                <button type="button" onclick="window.deleteBedCategory(${idx})" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Remove bed category">🗑️</button>
-            `;
+            if (!isFileOnly) {
+                btnRow.innerHTML = `
+                    <button type="button" onclick="window.editBedCategory(${idx})" style="background: rgba(99,102,241,0.14); color: #818cf8; border: 1px solid rgba(99,102,241,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Rename or edit bill aliases">✏️</button>
+                    <button type="button" onclick="window.deleteBedCategory(${idx})" style="background: rgba(239,68,68,0.12); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); border-radius: 4px; font-size: 0.65rem; padding: 1px 5px; cursor: pointer;" title="Remove bed category">🗑️</button>
+                `;
+            }
 
             topRow.appendChild(titleWrap);
             topRow.appendChild(btnRow);
@@ -20895,13 +20927,16 @@ Claims & Billing Assurance Desk
             const aliasDiv = document.createElement('div');
             aliasDiv.style.cssText = 'font-size: 0.65rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
             aliasDiv.title = (cat.aliases || []).join(', ');
-            aliasDiv.textContent = 'Matches: ' + ((cat.aliases || []).slice(0, 4).join(', ') || cat.label);
+            aliasDiv.textContent = (isFileOnly ? 'File Column: ' : 'Matches: ') + ((cat.aliases || []).slice(0, 4).join(', ') || cat.label);
 
             card.appendChild(topRow);
             card.appendChild(buildColSelect(cat.key, currentMapping[cat.key]));
             card.appendChild(aliasDiv);
             bedGrid.appendChild(card);
-        });
+        };
+
+        bedCats.forEach((cat, idx) => renderBedCard(cat, idx, false));
+        fileOnlyBedCats.forEach((cat, idx) => renderBedCard(cat, idx, true));
 
         if (typeof window.renderSOCSurchargeGrid === 'function') {
             window.renderSOCSurchargeGrid();
@@ -20933,9 +20968,11 @@ Claims & Billing Assurance Desk
             key: key,
             label: rawName,
             canonicalField: isIcuLike ? 'icu' : null,
-            aliases: Array.from(new Set([rawName.toUpperCase(), ...rawAliases]))
+            aliases: Array.from(new Set([rawName.toUpperCase(), ...rawAliases])),
+            manual: true
         });
         window.saveApolloBedCategories(cats);
+        if (typeof window.updateIngesterActiveUnitBadge === 'function') window.updateIngesterActiveUnitBadge();
         if (nameInput) nameInput.value = '';
         if (aliasInput) aliasInput.value = '';
         renderSOCMappingGrid(socParsedResult || {});
@@ -20971,6 +21008,7 @@ Claims & Billing Assurance Desk
         if (!confirm(`Remove bed category "${cat.label}" from the mapper?`)) return;
         cats.splice(idx, 1);
         window.saveApolloBedCategories(cats);
+        if (typeof window.updateIngesterActiveUnitBadge === 'function') window.updateIngesterActiveUnitBadge();
         renderSOCMappingGrid(socParsedResult || {});
         showToast(`Removed bed category "${cat.label}".`, 'info');
     };
@@ -20986,8 +21024,14 @@ Claims & Billing Assurance Desk
                 localStorage.setItem('apollo_custom_bed_categories_by_unit_v1', JSON.stringify(mapObj));
             }
         } catch(e) {}
-        renderSOCMappingGrid(socParsedResult || {});
-        showToast(`Restored official MedMantra bed categories for ${uCode.toUpperCase()}.`, 'info');
+        if (typeof window.updateIngesterActiveUnitBadge === 'function') window.updateIngesterActiveUnitBadge(uCode);
+        if (socParsedResult) {
+            renderSOCMappingGrid(socParsedResult);
+        } else if (typeof window.renderSOCSurchargeGrid === 'function') {
+            window.renderSOCSurchargeGrid(uCode);
+        }
+        const restored = window.getApolloBedCategories(uCode);
+        showToast(`Restored official MedMantra bed categories for ${uCode.toUpperCase()} (${restored.length} room types).`, 'info');
     };
 
     // =========================================================================
@@ -22717,7 +22761,16 @@ Claims & Billing Assurance Desk
         }
 
         const activeUnitCode = window.getActiveBedCategoryUnitCode();
-        const activeBedCats = window.getApolloBedCategories(activeUnitCode);
+        const rawBedCats = window.getApolloBedCategories(activeUnitCode);
+        // Deduplicate template bed columns cleanly by normalized uppercase header
+        const seenBedHdrs = new Set();
+        const activeBedCats = [];
+        for (const c of rawBedCats) {
+            const normHdr = String(c.label || '').toUpperCase().replace(/\s+/g, ' ').trim();
+            if (!normHdr || seenBedHdrs.has(normHdr)) continue;
+            seenBedHdrs.add(normHdr);
+            activeBedCats.push(c);
+        }
         const bedHeaders = activeBedCats.map(c => c.label.toUpperCase());
         const templateHeaders = [
             'SERVICE_CODE',
