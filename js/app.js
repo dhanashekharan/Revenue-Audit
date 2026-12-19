@@ -4596,7 +4596,9 @@
                     targetServiceType: 'OT Charges',
                     baseServiceType: 'Surgeon Fees',
                     baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES',
+                    excludeNamePattern: 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|CAP|BLADE|GOWN',
                     baseServiceCode: '2121',
+                    excludeServiceCodes: ['2123'],
                     pct: 120,
                     baseField: 'pre_discount',
                     scope: 'bill_or_request',
@@ -4713,9 +4715,41 @@
                 const tgtST = normST(rule.targetServiceType);
                 if (tgtST && rowST && rowST === tgtST) return true;
                 const nameUp = String(row.serviceName || '').toUpperCase();
-                if (tgtST === 'ot charges' && (nameUp.includes('OPERATION THEATRE') || nameUp.includes('OT CHARGE'))) return true;
+                if (tgtST === 'ot charges' && (nameUp.includes('OPERATION THEATRE') || nameUp.includes('OT CHARGE') || nameUp.includes('THEATRE CHARGE'))) return true;
                 if (tgtST === 'cathlab charges' && nameUp.includes('CATHLAB CHARGE')) return true;
                 return false;
+            };
+
+            const isRowRatePerUnit = (row) => {
+                const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
+                if (Math.abs(qty - 1) <= 0.001) return false;
+                if (row.totalValue !== null && row.totalValue !== undefined && Number(row.totalValue) > 0) {
+                    // If Total Value matches billedRate within ₹1, billedRate already holds the line total
+                    if (Math.abs(Number(row.totalValue) - Number(row.billedRate || 0)) <= 1) return false;
+                    return true;
+                }
+                return true;
+            };
+
+            const getRowPreDiscountUnitRate = (row) => {
+                const billed = Number(row.billedRate || 0);
+                const preDisc = Number(row.billedRatePreDiscount);
+                if (!isNaN(preDisc) && preDisc !== 0 && Math.abs(preDisc - billed) > 0.01) {
+                    return preDisc;
+                }
+                // Reconstruct pre-discount rate from billedDiscountPercent (e.g. ERA Discount Percent = -10 or 10) if preDisc wasn't already grossed up
+                const rawDisc = (row.billedDiscountPercent !== null && row.billedDiscountPercent !== undefined && row.billedDiscountPercent !== '')
+                    ? Math.abs(Number(row.billedDiscountPercent))
+                    : 0;
+                if (rawDisc > 0 && rawDisc < 100 && billed !== 0) {
+                    const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
+                    const tv = (row.totalValue !== null && row.totalValue !== undefined) ? Number(row.totalValue) : null;
+                    const alreadyGross = (tv !== null && tv > 0 && Math.abs(tv - (billed * qty * (1 - rawDisc / 100))) <= Math.max(2, tv * 0.005));
+                    if (!alreadyGross) {
+                        return round2(billed / (1 - rawDisc / 100));
+                    }
+                }
+                return (!isNaN(preDisc) && preDisc !== 0) ? preDisc : billed;
             };
 
             const matchesBase = (row, rule) => {
@@ -4724,23 +4758,46 @@
                 // Read ignored rows (e.g. Professional Charges -> Surgeon Fees!) ONLY when includeIgnoredBase is enabled
                 if (row.isIgnored && !rule.includeIgnoredBase) return false;
                 // Exclude zero-rated cancellations
-                const val = (rule.baseField === 'net') ? Number(row.billedRate || 0) : Number(row.billedRatePreDiscount || row.billedRate || 0);
+                const val = (rule.baseField === 'net') ? Number(row.billedRate || 0) : getRowPreDiscountUnitRate(row);
                 if (isNaN(val) || val === 0) return false;
                 // Never let target rows count as their own base
                 const rowST = normST(row.serviceTypeName);
                 const tgtST = normST(rule.targetServiceType);
                 if (tgtST && rowST && rowST === tgtST) return false;
 
+                const nameUp = String(row.serviceName || '').toUpperCase();
+                const stUp = String(row.serviceTypeName || '').toUpperCase();
+                const cleanRowCode = String(row.serviceId || '').replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
+
+                // Explicit exclusions on rule (e.g. exclude Assistant Surgeon fees 2123 from primary Surgeon Fee!)
+                if (rule.excludeNamePattern) {
+                    const exPats = String(rule.excludeNamePattern).split('|').map(s => s.trim().toUpperCase()).filter(Boolean);
+                    if (exPats.some(p => nameUp.includes(p) || stUp.includes(p))) return false;
+                }
+                if (Array.isArray(rule.excludeServiceCodes) && cleanRowCode) {
+                    const exCodes = rule.excludeServiceCodes.map(c => String(c || '').replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim()).filter(Boolean);
+                    if (exCodes.includes(cleanRowCode)) return false;
+                }
+
+                // Universal safety guard: primary Surgeon Fee rules MUST NEVER include Assistant Surgeon / Anesthetist / Surgical Consumables (even on saved localStorage/JSON rules!)
+                const ruleBaseText = `${rule.baseServiceType || ''} ${rule.baseNamePattern || ''}`.toUpperCase();
+                const isPrimarySurgeonRule = /\bSURGEON|\bSURGERY\s+FEE/.test(ruleBaseText) && !/\bASSISTANT|\bASST\b/.test(ruleBaseText);
+                if (isPrimarySurgeonRule) {
+                    if (/\bASSISTANT\b|\bASST\.?\b|\bANESTH|\bANAESTH|\bSECOND\s+SURGEON|\bCO[\s\-]?SURGEON|\bJUNIOR\s+SURGEON|\bSURGEON'?S?\s+(CAP|BLADE|GOWN)|\bBLADE\s+SURGEON|\bSURGICAL\s+BLADE/.test(nameUp) ||
+                        /\bASSISTANT\b|\bASST\.?\b|\bANESTH|\bANAESTH/.test(stUp) ||
+                        cleanRowCode === '2123') {
+                        return false;
+                    }
+                }
+
                 const baseST = normST(rule.baseServiceType);
                 if (baseST && rowST && rowST === baseST) return true;
 
-                const nameUp = String(row.serviceName || '').toUpperCase();
                 if (rule.baseNamePattern) {
                     const pats = String(rule.baseNamePattern).split('|').map(s => s.trim().toUpperCase()).filter(Boolean);
                     if (pats.some(p => nameUp.includes(p))) return true;
                 }
                 if (rule.baseServiceCode) {
-                    const cleanRowCode = String(row.serviceId || '').replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
                     const cleanRuleCode = String(rule.baseServiceCode).replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
                     if (cleanRowCode && cleanRuleCode && cleanRowCode === cleanRuleCode) return true;
                 }
@@ -4748,12 +4805,39 @@
             };
 
             const getBaseAmount = (row, rule) => {
+                const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
+                const perUnit = isRowRatePerUnit(row);
                 if (rule.baseField === 'net') {
-                    return (row.totalValue !== null && row.totalValue !== undefined && row.quantity > 1)
-                        ? Number(row.totalValue)
-                        : Number(row.billedRate || 0);
+                    if (perUnit) {
+                        return (row.totalValue !== null && row.totalValue !== undefined && Number(row.totalValue) > 0)
+                            ? Number(row.totalValue)
+                            : round2(Number(row.billedRate || 0) * qty);
+                    }
+                    return Number(row.billedRate || 0);
                 }
-                return Number(row.billedRatePreDiscount || row.billedRate || 0);
+                const unitPreDisc = getRowPreDiscountUnitRate(row);
+                if (perUnit) {
+                    return round2(unitPreDisc * qty);
+                }
+                return unitPreDisc;
+            };
+
+            const getTargetLineBilled = (tRow) => {
+                const tQty = (tRow.quantity !== null && tRow.quantity !== undefined && Number(tRow.quantity) > 0) ? Number(tRow.quantity) : 1;
+                if (isRowRatePerUnit(tRow)) {
+                    return (tRow.totalValue !== null && tRow.totalValue !== undefined && Number(tRow.totalValue) > 0)
+                        ? Number(tRow.totalValue)
+                        : round2(Number(tRow.billedRate || 0) * tQty);
+                }
+                return Number(tRow.billedRate || 0);
+            };
+
+            const resolveTargetUnitExpected = (tRow, totalExpected) => {
+                const tQty = (tRow.quantity !== null && tRow.quantity !== undefined && Number(tRow.quantity) > 0) ? Number(tRow.quantity) : 1;
+                if (isRowRatePerUnit(tRow) && Math.abs(tQty - 1) > 0.001) {
+                    return { expectedPerUnit: round2(totalExpected / tQty), totalExpected: round2(totalExpected), tQty, dividedByQty: true };
+                }
+                return { expectedPerUnit: round2(totalExpected), totalExpected: round2(totalExpected), tQty, dividedByQty: false };
             };
 
             const getPairingKeys = (row, rule) => {
@@ -4838,12 +4922,14 @@
 
                     if (targets.length === 1) {
                         const { tRow, effectivePct } = targets[0];
-                        const computedExpected = round2(totalBaseAmt * (effectivePct / 100));
+                        const computedTotal = round2(totalBaseAmt * (effectivePct / 100));
+                        const unitRes = resolveTargetUnitExpected(tRow, computedTotal);
+                        const qtyNote = unitRes.dividedByQty ? ` ÷ Qty ${unitRes.tQty} = ₹${unitRes.expectedPerUnit.toLocaleString('en-IN')}/unit` : '';
                         tRow.socReferenceRate = tRow.expectedTariff;
-                        tRow.expectedTariff = computedExpected;
+                        tRow.expectedTariff = unitRes.expectedPerUnit;
                         tRow.baseReferenceAmount = totalBaseAmt;
                         tRow.baseReferenceService = `${bases.length} row(s): ${baseRefNames}`;
-                        tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${totalBaseAmt.toLocaleString('en-IN')} (${rule.baseServiceType}, ${rule.baseField === 'pre_discount' ? 'Pre-Disc' : 'Net'}) = ₹${computedExpected.toLocaleString('en-IN')}`;
+                        tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${totalBaseAmt.toLocaleString('en-IN')} (${rule.baseServiceType}, ${rule.baseField === 'pre_discount' ? 'Pre-Disc' : 'Net'}) = ₹${computedTotal.toLocaleString('en-IN')}${qtyNote}`;
                         if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') {
                             tRow.status = 'Matching';
                         }
@@ -4851,18 +4937,19 @@
                         tRow.baseExplanation = tRow.explanation;
                         computeRowAuditStatusAndDiff(tRow);
                     } else {
-                        // Multiple target rows in same bucket: first match 1:1 exact ratio pairs, then allocate remaining base proportionally (zero double-counting!)
+                        // Multiple target rows in same bucket: first match 1:1 exact ratio pairs (comparing full line totals for qty > 1!), then allocate remaining base proportionally (zero double-counting!)
                         const usedBaseIdx = new Set();
                         const remainingTargets = [];
                         targets.forEach(tObj => {
                             const { tRow, effectivePct } = tObj;
+                            const targetLineBilled = getTargetLineBilled(tRow);
                             let exactIdx = -1;
                             for (let bi = 0; bi < bases.length; bi++) {
                                 if (usedBaseIdx.has(bi)) continue;
                                 const bAmt = getBaseAmount(bases[bi], rule);
                                 const exp = round2(bAmt * (effectivePct / 100));
                                 const discExp = round2(exp * (1 - (Number(tRow.discountApplied || 0) / 100)));
-                                if (Math.abs(tRow.billedRate - exp) <= 1 || Math.abs(tRow.billedRate - discExp) <= 1) {
+                                if (Math.abs(targetLineBilled - exp) <= 1 || Math.abs(targetLineBilled - discExp) <= 1) {
                                     exactIdx = bi;
                                     break;
                                 }
@@ -4871,12 +4958,14 @@
                                 usedBaseIdx.add(exactIdx);
                                 const bRow = bases[exactIdx];
                                 const bAmt = round2(getBaseAmount(bRow, rule));
-                                const computedExpected = round2(bAmt * (effectivePct / 100));
+                                const computedTotal = round2(bAmt * (effectivePct / 100));
+                                const unitRes = resolveTargetUnitExpected(tRow, computedTotal);
+                                const qtyNote = unitRes.dividedByQty ? ` ÷ Qty ${unitRes.tQty} = ₹${unitRes.expectedPerUnit.toLocaleString('en-IN')}/unit` : '';
                                 tRow.socReferenceRate = tRow.expectedTariff;
-                                tRow.expectedTariff = computedExpected;
+                                tRow.expectedTariff = unitRes.expectedPerUnit;
                                 tRow.baseReferenceAmount = bAmt;
                                 tRow.baseReferenceService = `${bRow.serviceId ? bRow.serviceId + ' ' : ''}${bRow.serviceName}`;
-                                tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${bAmt.toLocaleString('en-IN')} (1:1 Matched ${rule.baseServiceType}) = ₹${computedExpected.toLocaleString('en-IN')}`;
+                                tRow.appliedFormula = `[${rule.id}] ${effectivePct}% × ₹${bAmt.toLocaleString('en-IN')} (1:1 Matched ${rule.baseServiceType}) = ₹${computedTotal.toLocaleString('en-IN')}${qtyNote}`;
                                 if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') tRow.status = 'Matching';
                                 tRow.explanation = `${tRow.appliedFormula}.`;
                                 tRow.baseExplanation = tRow.explanation;
@@ -4895,16 +4984,18 @@
                                     tRow.baseExplanation = tRow.explanation;
                                 });
                             } else {
-                                const remTargetBilledSum = remainingTargets.reduce((acc, o) => acc + Math.max(0, Number(o.tRow.billedRate || 0)), 0);
+                                const remTargetBilledSum = remainingTargets.reduce((acc, o) => acc + Math.max(0, getTargetLineBilled(o.tRow)), 0);
                                 remainingTargets.forEach(({ tRow, effectivePct }) => {
-                                    const share = remTargetBilledSum > 0 ? (Math.max(0, Number(tRow.billedRate || 0)) / remTargetBilledSum) : (1 / remainingTargets.length);
+                                    const share = remTargetBilledSum > 0 ? (Math.max(0, getTargetLineBilled(tRow)) / remTargetBilledSum) : (1 / remainingTargets.length);
                                     const allocBase = round2(remBaseSum * share);
-                                    const computedExpected = round2(allocBase * (effectivePct / 100));
+                                    const computedTotal = round2(allocBase * (effectivePct / 100));
+                                    const unitRes = resolveTargetUnitExpected(tRow, computedTotal);
+                                    const qtyNote = unitRes.dividedByQty ? ` ÷ Qty ${unitRes.tQty} = ₹${unitRes.expectedPerUnit.toLocaleString('en-IN')}/unit` : '';
                                     tRow.socReferenceRate = tRow.expectedTariff;
-                                    tRow.expectedTariff = computedExpected;
+                                    tRow.expectedTariff = unitRes.expectedPerUnit;
                                     tRow.baseReferenceAmount = allocBase;
                                     tRow.baseReferenceService = `Proportional share of ₹${remBaseSum.toLocaleString('en-IN')} (${baseRefNames})`;
-                                    tRow.appliedFormula = `[${rule.id} Multi-Row] ${effectivePct}% × ₹${allocBase.toLocaleString('en-IN')} = ₹${computedExpected.toLocaleString('en-IN')}`;
+                                    tRow.appliedFormula = `[${rule.id} Multi-Row] ${effectivePct}% × ₹${allocBase.toLocaleString('en-IN')} = ₹${computedTotal.toLocaleString('en-IN')}${qtyNote}`;
                                     if (tRow.status === 'Not Found in Master' || tRow.status === 'Bed Category Not in SOC') tRow.status = 'Matching';
                                     tRow.explanation = `${tRow.appliedFormula}.`;
                                     tRow.baseExplanation = tRow.explanation;
@@ -5089,8 +5180,11 @@
             const hintParts = hintRaw.split('|').map(s => s.trim()).filter(Boolean);
             const codeTokens = hintParts.filter(t => /^[A-Za-z]?\d{2,10}$/.test(t));
             const patternTokens = hintParts.filter(t => !/^[A-Za-z]?\d{2,10}$/.test(t));
-            const baseServiceCode = codeTokens[0] || (/surgeon|surgery/i.test(baseST) ? '2121' : '');
-            const baseNamePattern = patternTokens.join('|') || (/surgeon|surgery/i.test(baseST) ? 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES' : '');
+            const isPrimarySurgeonBase = /surgeon|surgery/i.test(baseST) && !/assistant|asst/i.test(baseST);
+            const baseServiceCode = codeTokens[0] || (isPrimarySurgeonBase ? '2121' : '');
+            const baseNamePattern = patternTokens.join('|') || (isPrimarySurgeonBase ? 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES' : '');
+            const excludeNamePattern = isPrimarySurgeonBase ? 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|CAP|BLADE|GOWN' : '';
+            const excludeServiceCodes = isPrimarySurgeonBase ? ['2123'] : [];
 
             pctRules.push({
                 id: tr.getAttribute('data-rule-id') || ('UNIT_RULE_' + idx),
@@ -5098,7 +5192,9 @@
                 targetServiceType: targetST,
                 baseServiceType: baseST,
                 baseNamePattern,
+                excludeNamePattern,
                 baseServiceCode,
+                excludeServiceCodes,
                 pct: pct,
                 baseField: tr.querySelector('.rule-base-field')?.value || 'pre_discount',
                 scope: tr.querySelector('.rule-scope')?.value || 'bill_or_request',
@@ -8135,7 +8231,6 @@
             const refTariffCol = (colIdxToUse.reftariff !== undefined && colIdxToUse.reftariff !== -1 && rowToUse[colIdxToUse.reftariff] !== undefined && rowToUse[colIdxToUse.reftariff] !== '') ? parseNumberCell(rowToUse[colIdxToUse.reftariff]) : null;
             const discAmountCol = (colIdxToUse.discountamount !== undefined && colIdxToUse.discountamount !== -1 && rowToUse[colIdxToUse.discountamount] !== undefined && rowToUse[colIdxToUse.discountamount] !== '') ? (Number(rowToUse[colIdxToUse.discountamount]) || 0) : 0;
             const rawPreDiscVal = (colIdxToUse.ratePreDiscount !== undefined && colIdxToUse.ratePreDiscount !== -1 && rowToUse[colIdxToUse.ratePreDiscount] !== undefined && rowToUse[colIdxToUse.ratePreDiscount] !== '') ? Number(rowToUse[colIdxToUse.ratePreDiscount]) : NaN;
-            const billedRatePreDiscount = !isNaN(rawPreDiscVal) ? rawPreDiscVal : (discAmountCol > 0 ? (billedRate + discAmountCol) : billedRate);
             const rawQtyVal = (colIdxToUse.quantity !== undefined && colIdxToUse.quantity !== -1 && rowToUse[colIdxToUse.quantity] !== undefined) ? rowToUse[colIdxToUse.quantity] : null;
             const rawDurationVal = (colIdxToUse.duration !== undefined && colIdxToUse.duration !== -1 && rowToUse[colIdxToUse.duration] !== undefined) ? rowToUse[colIdxToUse.duration] : null;
             const parsedQtyNum = (rawQtyVal !== null && rawQtyVal !== '') ? (Number(rawQtyVal) || parseSlotBoundNumber(rawQtyVal, 1)) : 1;
@@ -8154,6 +8249,19 @@
             }
             if (colIdxToUse.manualDiscount !== undefined && colIdxToUse.manualDiscount !== -1 && rowToUse[colIdxToUse.manualDiscount] !== undefined) {
                 manualExcelDiscount = parseNumberCell(rowToUse[colIdxToUse.manualDiscount]);
+            }
+            // Reconstruct Pre-Discount per-unit rate accurately across all ERA formats (explicit Pre-Disc col -> Discount Amount -> Discount Percent e.g. -10/10!)
+            let billedRatePreDiscount = billedRate;
+            if (!isNaN(rawPreDiscVal) && rawPreDiscVal !== 0) {
+                billedRatePreDiscount = rawPreDiscVal;
+            } else if (Math.abs(discAmountCol) > 0) {
+                billedRatePreDiscount = Math.round((billedRate + Math.abs(discAmountCol)) * 100) / 100;
+            } else if (manualExcelDiscount !== null && !isNaN(manualExcelDiscount)) {
+                const discPctAbs = Math.abs(Number(manualExcelDiscount));
+                if (discPctAbs > 0 && discPctAbs < 100 && billedRate !== 0) {
+                    const rateAlreadyGross = (totalValueCol !== null && totalValueCol > 0 && Math.abs(totalValueCol - (billedRate * quantity * (1 - discPctAbs / 100))) <= Math.max(2, totalValueCol * 0.005));
+                    billedRatePreDiscount = rateAlreadyGross ? billedRate : Math.round((billedRate / (1 - discPctAbs / 100)) * 100) / 100;
+                }
             }
             if (colIdxToUse.manualRemarks !== undefined && colIdxToUse.manualRemarks !== -1 && rowToUse[colIdxToUse.manualRemarks] !== undefined) {
                 manualExcelRemarks = String(rowToUse[colIdxToUse.manualRemarks] || '').trim();
