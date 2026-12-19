@@ -4596,7 +4596,7 @@
                     targetServiceType: 'OT Charges',
                     baseServiceType: 'Surgeon Fees',
                     baseNamePattern: 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES',
-                    excludeNamePattern: 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|CAP|BLADE|GOWN',
+                    excludeNamePattern: 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|SURGEON CAP|SURGEONS CAP|SURGICAL BLADE|BLADE SURGEON|SURGEON GOWN',
                     baseServiceCode: '2121',
                     excludeServiceCodes: ['2123'],
                     pct: 120,
@@ -4641,7 +4641,8 @@
                 };
             }
             const deps = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
-            const depWithRules = deps.find(d => d && d.billing_relationship_rules && canonicalizeUnitCode(d.unit_code || d.target_unit) === canon);
+            const activeUnitDeps = deps.filter(d => d && d.billing_relationship_rules && canonicalizeUnitCode(d.unit_code || d.target_unit) === canon && !(typeof isSOCDisabled === 'function' && isSOCDisabled(d)));
+            const depWithRules = activeUnitDeps.length > 0 ? activeUnitDeps[activeUnitDeps.length - 1] : null;
             if (depWithRules && depWithRules.billing_relationship_rules) {
                 const br = depWithRules.billing_relationship_rules;
                 return {
@@ -4670,8 +4671,8 @@
         const nameUp = String(serviceName || '').toUpperCase();
         for (const entry of unitRules.bed_ot_map) {
             if (!entry || entry.enabled === false) continue;
-            const entryBedNorm = normalizeBedKey(entry.patientBed || '');
-            if (!entryBedNorm || entryBedNorm !== billBedNorm) continue;
+            const entryBedParts = String(entry.patientBed || '').split('/').map(p => normalizeBedKey(p)).filter(Boolean);
+            if (entryBedParts.length === 0 || !entryBedParts.includes(billBedNorm)) continue;
             const targetST = (typeof normalizeServiceTypeKey === 'function')
                 ? normalizeServiceTypeKey(entry.targetServiceType || '')
                 : String(entry.targetServiceType || '').toLowerCase().replace(/[\-_\/]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -4716,19 +4717,28 @@
                 if (tgtST && rowST && rowST === tgtST) return true;
                 const nameUp = String(row.serviceName || '').toUpperCase();
                 if (tgtST === 'ot charges' && (nameUp.includes('OPERATION THEATRE') || nameUp.includes('OT CHARGE') || nameUp.includes('THEATRE CHARGE'))) return true;
-                if (tgtST === 'cathlab charges' && nameUp.includes('CATHLAB CHARGE')) return true;
+                if (tgtST === 'cathlab charges' && (nameUp.includes('CATHLAB CHARGE') || nameUp.includes('CATH LAB CHARGE'))) return true;
                 return false;
             };
 
             const isRowRatePerUnit = (row) => {
-                const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
+                const qty = (row.quantity !== null && row.quantity !== undefined && !isNaN(Number(row.quantity)) && Number(row.quantity) !== 0) ? Math.abs(Number(row.quantity)) : 1;
                 if (Math.abs(qty - 1) <= 0.001) return false;
-                if (row.totalValue !== null && row.totalValue !== undefined && Number(row.totalValue) > 0) {
-                    // If Total Value matches billedRate within ₹1, billedRate already holds the line total
-                    if (Math.abs(Number(row.totalValue) - Number(row.billedRate || 0)) <= 1) return false;
+                if (row.totalValue !== null && row.totalValue !== undefined && !isNaN(Number(row.totalValue)) && Number(row.totalValue) !== 0) {
+                    // If Total Value matches billedRate within ₹1 (signed or unsigned), billedRate already holds the line total
+                    if (Math.abs(Math.abs(Number(row.totalValue)) - Math.abs(Number(row.billedRate || 0))) <= 1) return false;
                     return true;
                 }
                 return true;
+            };
+
+            const normalizeDiscPct = (rawVal) => {
+                if (rawVal === null || rawVal === undefined || rawVal === '') return 0;
+                const n = Math.abs(Number(rawVal));
+                if (isNaN(n) || n <= 0) return 0;
+                // Excel %-formatted cells (e.g. 10% stored as 0.1 or -0.1)
+                if (n > 0 && n < 1) return round2(n * 100);
+                return n < 100 ? n : 0;
             };
 
             const getRowPreDiscountUnitRate = (row) => {
@@ -4737,14 +4747,12 @@
                 if (!isNaN(preDisc) && preDisc !== 0 && Math.abs(preDisc - billed) > 0.01) {
                     return preDisc;
                 }
-                // Reconstruct pre-discount rate from billedDiscountPercent (e.g. ERA Discount Percent = -10 or 10) if preDisc wasn't already grossed up
-                const rawDisc = (row.billedDiscountPercent !== null && row.billedDiscountPercent !== undefined && row.billedDiscountPercent !== '')
-                    ? Math.abs(Number(row.billedDiscountPercent))
-                    : 0;
+                // Reconstruct pre-discount rate from billedDiscountPercent (e.g. ERA Discount Percent = -10, 10, or Excel 0.1)
+                const rawDisc = normalizeDiscPct(row.billedDiscountPercent);
                 if (rawDisc > 0 && rawDisc < 100 && billed !== 0) {
-                    const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
-                    const tv = (row.totalValue !== null && row.totalValue !== undefined) ? Number(row.totalValue) : null;
-                    const alreadyGross = (tv !== null && tv > 0 && Math.abs(tv - (billed * qty * (1 - rawDisc / 100))) <= Math.max(2, tv * 0.005));
+                    const qtySigned = (row.quantity !== null && row.quantity !== undefined && !isNaN(Number(row.quantity)) && Number(row.quantity) !== 0) ? Number(row.quantity) : 1;
+                    const tv = (row.totalValue !== null && row.totalValue !== undefined && !isNaN(Number(row.totalValue))) ? Number(row.totalValue) : null;
+                    const alreadyGross = (tv !== null && tv !== 0 && Math.abs(Math.abs(tv) - Math.abs(billed * qtySigned * (1 - rawDisc / 100))) <= Math.max(2, Math.abs(tv) * 0.005));
                     if (!alreadyGross) {
                         return round2(billed / (1 - rawDisc / 100));
                     }
@@ -4767,7 +4775,7 @@
 
                 const nameUp = String(row.serviceName || '').toUpperCase();
                 const stUp = String(row.serviceTypeName || '').toUpperCase();
-                const cleanRowCode = String(row.serviceId || '').replace(/^[#\s]*[a-zA-Z]*-?\s*/, '').replace(/^0+/, '').trim();
+                const cleanRowCode = String(row.serviceId || '').replace(/\.0+$/, '').replace(/^[#\s]*[a-zA-Z_]*-?\s*/, '').replace(/^0+/, '').trim();
 
                 // Explicit exclusions on rule (e.g. exclude Assistant Surgeon fees 2123 from primary Surgeon Fee!)
                 if (rule.excludeNamePattern) {
@@ -4805,35 +4813,39 @@
             };
 
             const getBaseAmount = (row, rule) => {
-                const qty = (row.quantity !== null && row.quantity !== undefined && Number(row.quantity) > 0) ? Number(row.quantity) : 1;
+                const qtySigned = (row.quantity !== null && row.quantity !== undefined && !isNaN(Number(row.quantity)) && Number(row.quantity) !== 0) ? Number(row.quantity) : 1;
+                const qtyAbs = Math.abs(qtySigned);
+                const qtySign = qtySigned < 0 ? -1 : 1;
                 const perUnit = isRowRatePerUnit(row);
                 if (rule.baseField === 'net') {
                     if (perUnit) {
-                        return (row.totalValue !== null && row.totalValue !== undefined && Number(row.totalValue) > 0)
+                        return (row.totalValue !== null && row.totalValue !== undefined && !isNaN(Number(row.totalValue)) && Number(row.totalValue) !== 0)
                             ? Number(row.totalValue)
-                            : round2(Number(row.billedRate || 0) * qty);
+                            : round2(Number(row.billedRate || 0) * qtySigned);
                     }
-                    return Number(row.billedRate || 0);
+                    const br = Number(row.billedRate || 0);
+                    return (qtySign < 0 && br > 0) ? -br : br;
                 }
                 const unitPreDisc = getRowPreDiscountUnitRate(row);
                 if (perUnit) {
-                    return round2(unitPreDisc * qty);
+                    return round2(unitPreDisc * (unitPreDisc < 0 ? qtyAbs : qtySigned));
                 }
-                return unitPreDisc;
+                return (qtySign < 0 && unitPreDisc > 0) ? -unitPreDisc : unitPreDisc;
             };
 
             const getTargetLineBilled = (tRow) => {
-                const tQty = (tRow.quantity !== null && tRow.quantity !== undefined && Number(tRow.quantity) > 0) ? Number(tRow.quantity) : 1;
+                const tQtySigned = (tRow.quantity !== null && tRow.quantity !== undefined && !isNaN(Number(tRow.quantity)) && Number(tRow.quantity) !== 0) ? Number(tRow.quantity) : 1;
+                const tQtyAbs = Math.abs(tQtySigned);
                 if (isRowRatePerUnit(tRow)) {
-                    return (tRow.totalValue !== null && tRow.totalValue !== undefined && Number(tRow.totalValue) > 0)
+                    return (tRow.totalValue !== null && tRow.totalValue !== undefined && !isNaN(Number(tRow.totalValue)) && Number(tRow.totalValue) !== 0)
                         ? Number(tRow.totalValue)
-                        : round2(Number(tRow.billedRate || 0) * tQty);
+                        : round2(Number(tRow.billedRate || 0) * (Number(tRow.billedRate || 0) < 0 ? tQtyAbs : tQtySigned));
                 }
                 return Number(tRow.billedRate || 0);
             };
 
             const resolveTargetUnitExpected = (tRow, totalExpected) => {
-                const tQty = (tRow.quantity !== null && tRow.quantity !== undefined && Number(tRow.quantity) > 0) ? Number(tRow.quantity) : 1;
+                const tQty = (tRow.quantity !== null && tRow.quantity !== undefined && !isNaN(Number(tRow.quantity)) && Number(tRow.quantity) !== 0) ? Math.abs(Number(tRow.quantity)) : 1;
                 if (isRowRatePerUnit(tRow) && Math.abs(tQty - 1) > 0.001) {
                     return { expectedPerUnit: round2(totalExpected / tQty), totalExpected: round2(totalExpected), tQty, dividedByQty: true };
                 }
@@ -4883,8 +4895,9 @@
                     if (rule.overrideSOC === false && tRow.expectedTariff !== null && tRow.expectedTariff !== undefined) return;
                     // Optional Bed -> OT % override takes priority when configured for this bed
                     const bedOv = resolveUnitBedOTOverride(unitRules, tRow.roomCategory, tRow.serviceTypeName, tRow.serviceName);
-                    const effectivePct = (bedOv && typeof bedOv.pctOverride === 'number' && !isNaN(bedOv.pctOverride) && bedOv.pctOverride > 0)
-                        ? bedOv.pctOverride
+                    const ovPctNum = (bedOv && bedOv.pctOverride !== null && bedOv.pctOverride !== undefined && bedOv.pctOverride !== '') ? Number(bedOv.pctOverride) : NaN;
+                    const effectivePct = (!isNaN(ovPctNum) && ovPctNum > 0)
+                        ? ovPctNum
                         : Number(rule.pct);
 
                     const keys = getPairingKeys(tRow, rule);
@@ -4905,8 +4918,22 @@
                     matchedGroups.get(chosenKey).targets.push({ tRow, effectivePct });
                 });
 
-                // Reconcile each matched group (anti-double-counting for multi-surgery buckets!)
-                matchedGroups.forEach(({ bases, targets }) => {
+                // Reconcile each matched group (process finest cascade keys first & track globally consumed bases to prevent cross-level double-counting!)
+                const keyPriority = (k) => k.startsWith('BILL_REQ_SID::') ? 1 : k.startsWith('BILL_SID::') ? 2 : k.startsWith('BILL_REQ::') ? 3 : k.startsWith('BILL_DATE::') ? 4 : k.startsWith('BILL::') ? 5 : 6;
+                const orderedGroups = Array.from(matchedGroups.entries()).sort((a, b) => keyPriority(a[0]) - keyPriority(b[0]));
+                const globallyConsumedBases = new Set();
+
+                orderedGroups.forEach(([, groupObj]) => {
+                    const { targets } = groupObj;
+                    const bases = groupObj.bases.filter(b => !globallyConsumedBases.has(b));
+                    if (bases.length === 0) {
+                        targets.forEach(({ tRow }) => {
+                            const note = ` [${rule.id}:UNALLOCATED_TARGET] Matched base rows were already paired at a finer key level; SOC rate preserved for review.`;
+                            tRow.explanation = (tRow.explanation || '') + note;
+                            tRow.baseExplanation = tRow.explanation;
+                        });
+                        return;
+                    }
                     // Net sum of base rows (naturally nets any negative cancellation rows!)
                     const totalBaseAmt = round2(bases.reduce((acc, b) => acc + getBaseAmount(b, rule), 0));
                     if (totalBaseAmt <= 0) {
@@ -4921,6 +4948,7 @@
                     const baseRefNames = Array.from(new Set(bases.map(b => `${b.serviceId ? b.serviceId + ' ' : ''}${b.serviceName}`))).slice(0, 3).join(', ');
 
                     if (targets.length === 1) {
+                        bases.forEach(b => globallyConsumedBases.add(b));
                         const { tRow, effectivePct } = targets[0];
                         const computedTotal = round2(totalBaseAmt * (effectivePct / 100));
                         const unitRes = resolveTargetUnitExpected(tRow, computedTotal);
@@ -4956,6 +4984,7 @@
                             }
                             if (exactIdx !== -1) {
                                 usedBaseIdx.add(exactIdx);
+                                globallyConsumedBases.add(bases[exactIdx]);
                                 const bRow = bases[exactIdx];
                                 const bAmt = round2(getBaseAmount(bRow, rule));
                                 const computedTotal = round2(bAmt * (effectivePct / 100));
@@ -4984,9 +5013,10 @@
                                     tRow.baseExplanation = tRow.explanation;
                                 });
                             } else {
-                                const remTargetBilledSum = remainingTargets.reduce((acc, o) => acc + Math.max(0, getTargetLineBilled(o.tRow)), 0);
+                                bases.forEach((b, idx) => { if (!usedBaseIdx.has(idx)) globallyConsumedBases.add(b); });
+                                const remTargetBilledSum = remainingTargets.reduce((acc, o) => acc + Math.abs(getTargetLineBilled(o.tRow)), 0);
                                 remainingTargets.forEach(({ tRow, effectivePct }) => {
-                                    const share = remTargetBilledSum > 0 ? (Math.max(0, getTargetLineBilled(tRow)) / remTargetBilledSum) : (1 / remainingTargets.length);
+                                    const share = remTargetBilledSum > 0 ? (Math.abs(getTargetLineBilled(tRow)) / remTargetBilledSum) : (1 / remainingTargets.length);
                                     const allocBase = round2(remBaseSum * share);
                                     const computedTotal = round2(allocBase * (effectivePct / 100));
                                     const unitRes = resolveTargetUnitExpected(tRow, computedTotal);
@@ -5041,19 +5071,34 @@
 
     window.openUnitRulesFromAudit = function() {
         const activeUnit = document.getElementById('audit-bu-select')?.value || '';
-        const ingSel = document.getElementById('soc-target-unit-select');
         const canon = canonicalizeUnitCode(activeUnit);
-        if (ingSel && canon) {
-            const matchOpt = Array.from(ingSel.options).find(o => canonicalizeUnitCode(o.value) === canon);
-            if (matchOpt) { ingSel.value = matchOpt.value; }
-        }
         const navBtn = document.getElementById('tab-ingester-btn') || document.querySelector('[data-tab="ingester"], #nav-ingester');
         if (navBtn) navBtn.click();
+        // RBAC guard: if user does not have permission to open Tariff Ingester, bail cleanly without mutating hidden DOM!
+        const ingPanel = document.getElementById('panel-ingester');
+        if (ingPanel && !ingPanel.classList.contains('active') && ingPanel.style.display === 'none') {
+            return;
+        }
+        if (typeof populateDeployUnitsDropdown === 'function') {
+            try { populateDeployUnitsDropdown(); } catch (e) {}
+        }
+        const ingSel = document.getElementById('soc-target-unit-select');
+        let resolvedTargetUnit = '';
+        if (ingSel) {
+            if (canon && canon !== 'all') {
+                const matchOpt = Array.from(ingSel.options).find(o => canonicalizeUnitCode(o.value) === canon);
+                if (matchOpt) { ingSel.value = matchOpt.value; }
+            }
+            resolvedTargetUnit = canonicalizeUnitCode(ingSel.value);
+            if (typeof window.updateIngesterActiveUnitBadge === 'function') {
+                window.updateIngesterActiveUnitBadge(ingSel.value);
+            }
+        }
         const body = document.getElementById('soc-unit-rules-panel-body');
         const btn = document.getElementById('btn-toggle-soc-unit-rules');
         if (body) body.style.display = 'flex';
         if (btn) btn.textContent = '▾ Hide Unit Rules';
-        window.renderSOCUnitBillingRulesUI(canon);
+        window.renderSOCUnitBillingRulesUI(resolvedTargetUnit || (canon !== 'all' ? canon : ''));
         const card = document.getElementById('soc-unit-rules-card');
         if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     };
@@ -5183,7 +5228,7 @@
             const isPrimarySurgeonBase = /surgeon|surgery/i.test(baseST) && !/assistant|asst/i.test(baseST);
             const baseServiceCode = codeTokens[0] || (isPrimarySurgeonBase ? '2121' : '');
             const baseNamePattern = patternTokens.join('|') || (isPrimarySurgeonBase ? 'SURGEON FEE|SURGEON FEES|SURGERY FEE|SURGERY FEES' : '');
-            const excludeNamePattern = isPrimarySurgeonBase ? 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|CAP|BLADE|GOWN' : '';
+            const excludeNamePattern = isPrimarySurgeonBase ? 'ASSISTANT|ASST|ANESTH|ANAESTH|SECOND SURGEON|CO-SURGEON|CO SURGEON|JUNIOR SURGEON|SURGEON CAP|SURGEONS CAP|SURGICAL BLADE|BLADE SURGEON|SURGEON GOWN' : '';
             const excludeServiceCodes = isPrimarySurgeonBase ? ['2123'] : [];
 
             pctRules.push({
@@ -5243,7 +5288,12 @@
 
     window.saveSOCUnitBillingRulesFromUI = function() {
         const uCode = canonicalizeUnitCode(window.getActiveBedCategoryUnitCode(null, false));
-        const payload = collectSOCUnitBillingRulesFromUI(uCode) || { unit_code: uCode, pct_rules: [], bed_ot_map: [], updated_at: new Date().toISOString() };
+        const payload = collectSOCUnitBillingRulesFromUI(uCode);
+        if (!payload) {
+            showToast(`Unit Rules panel is out of sync with ${uCode.toUpperCase()}. Refreshing rules — please click Save again.`, 'warning');
+            window.renderSOCUnitBillingRulesUI(uCode);
+            return;
+        }
         try {
             localStorage.setItem(getUnitBillingRulesStorageKey(uCode), JSON.stringify(payload));
         } catch (e) {}
@@ -5319,7 +5369,7 @@
         records.forEach(r => {
             if (!r) return;
             const strictNm = normalizeStrictName(r.name || '');
-            if (strictNm && !hasSlotBounds(r)) {
+            if (strictNm) {
                 if (!byStrictName[strictNm]) byStrictName[strictNm] = [];
                 byStrictName[strictNm].push(r);
             }
@@ -7163,9 +7213,9 @@
                 servicedate: ['servicedate', 'service_date', 'billdate', 'bill_date', 'transdate', 'transactiondate'],
                 startdate: ['otstart', 'otstarttime', 'otstartdate', 'surgerystart', 'otdatefrom', 'datefrom', 'starttime', 'startdate', 'start_date', 'start', 'fromdate', 'from'],
                 enddate: ['otend', 'otendtime', 'otenddate', 'surgeryend', 'otdateto', 'dateto', 'endtime', 'enddate', 'end_date', 'end', 'todate', 'to'],
-                ratePreDiscount: ['grosstariffbilled', 'grossbilled', 'grosstariff', 'grossrate', 'grossamount', 'grossvalue', 'actualamount', 'billamount', 'billedrateprediscount', 'rateprediscount', 'prediscount'],
+                ratePreDiscount: ['grosstariffbilled', 'grossbilled', 'grosstariff', 'grossrate', 'grossamount', 'grossvalue', 'actualamount', 'billedrateprediscount', 'rateprediscount', 'prediscount'],
                 manualTariff: ['expectedrate', 'expectedtariff', 'expected', 'tariffrate', 'socrate'],
-                manualDiscount: ['discount%', 'discountpercent', 'discountapplied', 'discount'],
+                manualDiscount: ['discount%', 'discountpercent', 'discountapplied', 'disc%', 'discpercent'],
                 manualRemarks: ['remarks', 'userremarks', 'comments', 'remark'],
                 matchedServiceCode: ['matchedservicecode', 'matchedservice', 'matchedcode'],
                 auditStatus: ['auditstatus', 'status'],
@@ -7423,8 +7473,8 @@
                         if (!cleanHeader || cleanHeader.length < 3 || /^\d+$/.test(cleanHeader)) continue;
                         for (let key of keysList) {
                             const cleanKey = key.replace(/[\s_\-\(\)\.\#\/]/g, '');
-                            if (cleanKey.length < 3) continue;
-                            if (cleanHeader === cleanKey || cleanHeader.includes(cleanKey) || cleanKey.includes(cleanHeader)) {
+                            if (cleanKey.length < 4) continue;
+                            if (cleanHeader === cleanKey || cleanHeader.includes(cleanKey)) {
                                 return colMapping[cleanHeader];
                             }
                         }
@@ -8180,6 +8230,9 @@
         const hoistedUnitRulesByLoc = {};
         if (typeof window.updateAuditUnitRulesBanner === 'function') window.updateAuditUnitRulesBanner(activeBU);
         const hoistedFallbackChainCache = {};
+        const hoistedAllMergedDeployments = (typeof getAllMergedDeployments === 'function') ? getAllMergedDeployments() : [];
+        const hoistedDeploymentsById = {};
+        hoistedAllMergedDeployments.forEach(d => { if (d && d.deployment_id) hoistedDeploymentsById[d.deployment_id] = d; });
 
         // Process all raw billing rows
         if (auditedRows.length === 0) {
@@ -8234,7 +8287,7 @@
             const rawQtyVal = (colIdxToUse.quantity !== undefined && colIdxToUse.quantity !== -1 && rowToUse[colIdxToUse.quantity] !== undefined) ? rowToUse[colIdxToUse.quantity] : null;
             const rawDurationVal = (colIdxToUse.duration !== undefined && colIdxToUse.duration !== -1 && rowToUse[colIdxToUse.duration] !== undefined) ? rowToUse[colIdxToUse.duration] : null;
             const parsedQtyNum = (rawQtyVal !== null && rawQtyVal !== '') ? (Number(rawQtyVal) || parseSlotBoundNumber(rawQtyVal, 1)) : 1;
-            const quantity = (parsedQtyNum && parsedQtyNum > 0) ? parsedQtyNum : 1;
+            const quantity = (parsedQtyNum !== null && !isNaN(parsedQtyNum) && parsedQtyNum !== 0) ? parsedQtyNum : 1;
 
             // Extract manual feed values from sheet columns (if present)
             let manualExcelTariff = null;
@@ -8250,16 +8303,28 @@
             if (colIdxToUse.manualDiscount !== undefined && colIdxToUse.manualDiscount !== -1 && rowToUse[colIdxToUse.manualDiscount] !== undefined) {
                 manualExcelDiscount = parseNumberCell(rowToUse[colIdxToUse.manualDiscount]);
             }
-            // Reconstruct Pre-Discount per-unit rate accurately across all ERA formats (explicit Pre-Disc col -> Discount Amount -> Discount Percent e.g. -10/10!)
+            // Reconstruct Pre-Discount per-unit rate accurately across all ERA formats (explicit Pre-Disc col -> Discount Amount -> Discount Percent e.g. -10/10/0.1!)
             let billedRatePreDiscount = billedRate;
+            const qtyAbsForPre = Math.abs(quantity) || 1;
             if (!isNaN(rawPreDiscVal) && rawPreDiscVal !== 0) {
                 billedRatePreDiscount = rawPreDiscVal;
-            } else if (Math.abs(discAmountCol) > 0) {
-                billedRatePreDiscount = Math.round((billedRate + Math.abs(discAmountCol)) * 100) / 100;
+            } else if (Math.abs(discAmountCol) > 0 && billedRate !== 0) {
+                const discAbs = Math.abs(discAmountCol);
+                const grossWithLineDisc = (totalValueCol !== null && totalValueCol !== 0 && Math.abs(Math.abs(totalValueCol) - Math.abs(Math.abs(billedRate * quantity) - discAbs)) <= Math.max(2, Math.abs(totalValueCol) * 0.005));
+                if (grossWithLineDisc) {
+                    billedRatePreDiscount = billedRate; // Individual Rate is ALREADY Gross; Total Value already subtracted Discount Amount!
+                } else {
+                    const unitDiscAmt = (qtyAbsForPre > 1 && totalValueCol !== null && totalValueCol !== 0 && Math.abs(Math.abs(totalValueCol) - Math.abs(billedRate * quantity)) <= Math.max(2, Math.abs(totalValueCol) * 0.005))
+                        ? (discAbs / qtyAbsForPre)
+                        : discAbs;
+                    const rateSign = billedRate < 0 ? -1 : 1;
+                    billedRatePreDiscount = Math.round((billedRate + rateSign * unitDiscAmt) * 100) / 100;
+                }
             } else if (manualExcelDiscount !== null && !isNaN(manualExcelDiscount)) {
-                const discPctAbs = Math.abs(Number(manualExcelDiscount));
+                let discPctAbs = Math.abs(Number(manualExcelDiscount));
+                if (discPctAbs > 0 && discPctAbs < 1) discPctAbs = Math.round(discPctAbs * 10000) / 100;
                 if (discPctAbs > 0 && discPctAbs < 100 && billedRate !== 0) {
-                    const rateAlreadyGross = (totalValueCol !== null && totalValueCol > 0 && Math.abs(totalValueCol - (billedRate * quantity * (1 - discPctAbs / 100))) <= Math.max(2, totalValueCol * 0.005));
+                    const rateAlreadyGross = (totalValueCol !== null && totalValueCol !== 0 && Math.abs(Math.abs(totalValueCol) - Math.abs(billedRate * quantity * (1 - discPctAbs / 100))) <= Math.max(2, Math.abs(totalValueCol) * 0.005));
                     billedRatePreDiscount = rateAlreadyGross ? billedRate : Math.round((billedRate / (1 - discPctAbs / 100)) * 100) / 100;
                 }
             }
@@ -8538,7 +8603,9 @@
                         }
                     } else if (effectiveMappingMethod === "manual") {
                         expectedTariff = manualExcelTariff;
-                        appliedDiscountPercent = manualExcelDiscount !== null ? manualExcelDiscount : 0;
+                        let normManDisc = manualExcelDiscount !== null ? Math.abs(Number(manualExcelDiscount)) : 0;
+                        if (normManDisc > 0 && normManDisc < 1) normManDisc = Math.round(normManDisc * 10000) / 100;
+                        appliedDiscountPercent = isNaN(normManDisc) ? 0 : normManDisc;
                         explanation = "Billed against manual rate feed.";
                         if (manualExcelRemarks) {
                             item.userRemarks = manualExcelRemarks;
@@ -8634,8 +8701,9 @@
                         const isDayCareItem = isDayCare || nameUpper.includes("DAY CARE") || nameUpper.includes("DAYCARE");
                         const isTriageItem = nameUpper.includes("TRIAGE") || deptLower.includes("triage") || rateType.toLowerCase().includes("triage");
 
-                        // Check if active SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST!
-                        const activeSlotMapCheck = (activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc);
+                        // Check if active SOC defines explicit usage-period slots (FROM_UNIT / TO_UNIT / UOMID) for this service code FIRST! (O(1) map check)
+                        const hasActiveSOCMap = Boolean(activeSOCMap && (activeSOCMap.__byStrictName || activeSOCMap.__candidatesByKey || (Array.isArray(activeSOC) && activeSOC.length > 0)));
+                        const activeSlotMapCheck = hasActiveSOCMap ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc);
                         const activeSlotLookup = activeSlotMapCheck ? lookupTariffInMap(activeSlotMapCheck, serviceIdRaw, serviceId, unpaddedServiceId, serviceName, serviceTypeName, true) : null;
                         const activeSlotMatch = (activeSlotLookup && !activeSlotLookup.__strictMismatch) ? activeSlotLookup : null;
                         if (activeSlotMatch && activeSlotMatch.category && !matchedSocCategory) matchedSocCategory = activeSlotMatch.category;
@@ -8890,9 +8958,10 @@
                             expectedTariff = VISIT_CHARGES[cleanedRoom] || VISIT_CHARGES[simpleRoom];
                             explanation += ` Resolved Visit Charge for ${cleanedRoom}.`;
                         } else {
-                            // Standard SOC lookup (Strict Service ID + Strict ServiceName / ServiceTypeName verification!)
+                            // Standard SOC lookup (O(1) map check — Tier 1 Service ID first, Tier 2 exact ServiceName)
+                            const hasResolvedSOCMap = Boolean(activeSOCMap && (activeSOCMap.__byStrictName || activeSOCMap.__candidatesByKey || (Array.isArray(activeSOC) && activeSOC.length > 0)));
                             const resolvedSOCMap = (isUploadedOrDeployedSOC || isIsolatedUnit)
-                                ? ((activeSOCMap && Object.keys(activeSOCMap).length > 0) ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
+                                ? (hasResolvedSOCMap ? activeSOCMap : getActiveSOCMap(activeSOC, isKolkataHdfc))
                                 : getActiveSOCMap(activeSOC, isKolkataHdfc);
                             const rawMatch = lookupTariffInMap(resolvedSOCMap, serviceIdRaw, serviceId, unpaddedServiceId, serviceName, serviceTypeName, true);
                             let match = null;
@@ -9099,11 +9168,9 @@
 
                     // Universal Unit-Wise Cascading FY Fallback (Strictly Same Hospital Only — Never Crosses Hospitals; Skips if Bed Missing in Primary SOC!)
                     if (expectedTariff === null && !isIgnored && !bedNotFoundInSOC) {
-                        // Determine active Financial Year (start year, e.g. 2026 for FY 2026-27)
+                        // Determine active Financial Year (start year, e.g. 2026 for FY 2026-27) using O(1) hoisted deployment map!
                         const activeDepIdForFb = activeSourceVal.startsWith("deployed_") ? activeSourceVal.replace('deployed_', '') : null;
-                        const activeDepObjForFb = activeDepIdForFb
-                            ? ((typeof getAllMergedDeployments === 'function' ? getAllMergedDeployments() : []).find(d => d && d.deployment_id === activeDepIdForFb) || null)
-                            : null;
+                        const activeDepObjForFb = activeDepIdForFb ? (hoistedDeploymentsById[activeDepIdForFb] || null) : null;
 
                         let activeAuditFY = null;
                         if (activeDepObjForFb) {
@@ -9330,8 +9397,8 @@
                 isIgnored = true;
             }
 
-            // Resolve Discount
-            if (!isIgnored && status !== "Not Found in Master" && status !== "Bed Category Not in SOC" && !isOverriddenByLearning) {
+            // Resolve Discount (skip if already resolved cleanly by Agreement Pipeline!)
+            if (!isIgnored && !agreementHandled && status !== "Not Found in Master" && status !== "Bed Category Not in SOC" && !isOverriddenByLearning) {
                 if (mappingMethod === "manual" && manualExcelDiscount !== null) {
                     explanation += " (Manual Discount from Excel: " + appliedDiscountPercent + "%)";
                 } else {
@@ -11472,9 +11539,9 @@
                 const netExpected = r.expectedDiscountedRate !== null ? r.expectedDiscountedRate : r.expectedTariff;
                 return netExpected !== null ? netExpected : '';
             }, keys: ['expectedrate', 'expectedtariff'] },
-            { key: 'basereferenceamount', header: 'Base Procedure / Surgeon Amount', valFunc: r => r.baseReferenceAmount !== null && r.baseReferenceAmount !== undefined ? r.baseReferenceAmount : '', keys: ['basereferenceamount'] },
+            { key: 'basereferenceamount', header: 'Base Procedure / Surgeon Amount', valFunc: r => r.baseReferenceAmount !== null && r.baseReferenceAmount !== undefined ? r.baseReferenceAmount : '', keys: ['basereferenceamount', 'baseproceduresurgeonamount'] },
             { key: 'basereferenceservice', header: 'Base Reference Service', valFunc: r => r.baseReferenceService || '', keys: ['basereferenceservice'] },
-            { key: 'appliedformula', header: 'Applied % Formula', valFunc: r => r.appliedFormula || '', keys: ['appliedformula'] },
+            { key: 'appliedformula', header: 'Applied % Formula', valFunc: r => r.appliedFormula || '', keys: ['appliedformula', 'applied%formula'] },
             { key: 'variance', header: 'Variance', valFunc: r => r.diff !== null ? r.diff : '', keys: ['variance'] },
             { key: 'variancepercent', header: 'Variance %', valFunc: r => {
                 const netExpected = r.expectedDiscountedRate !== null ? r.expectedDiscountedRate : r.expectedTariff;
@@ -11487,8 +11554,8 @@
                 return '0%';
             }, keys: ['variance%', 'variancepercent'] },
             { key: 'auditstatus', header: 'Audit Status', valFunc: r => r.status || '', keys: ['auditstatus', 'status'] },
-            { key: 'slotapplied', header: 'Slot Slab Applied', valFunc: r => r.slotApplied || '', keys: ['slotapplied', 'slotslab'] },
-            { key: 'usageduration', header: 'Duration / Usage', valFunc: r => r.usageDuration || '', keys: ['usageduration'] },
+            { key: 'slotapplied', header: 'Slot Slab Applied', valFunc: r => r.slotApplied || '', keys: ['slotapplied', 'slotslab', 'slotslabapplied'] },
+            { key: 'usageduration', header: 'Duration / Usage', valFunc: r => r.usageDuration || '', keys: ['usageduration', 'durationusage'] },
             { key: 'auditreason', header: 'Audit Reason', valFunc: r => r.explanation || '', keys: ['auditreason', 'reason'] },
             { key: 'exceptioncategory', header: 'Exception Category', valFunc: r => r.isIgnored ? r.status : '', keys: ['exceptioncategory', 'exception'] },
             { key: 'validationstatus', header: 'Validation Status', valFunc: r => workflowStatus, keys: ['validationstatus', 'validation'] },
@@ -13670,15 +13737,17 @@
                         ruleApplies = true;
                     }
                 } else {
+                    const step9DeptLower = (item.dept || '').toLowerCase().trim();
+                    const step9NameUpper = (item.serviceName || '').toUpperCase().trim();
                     if (rule.category === "Room Rent" && isRoomRentService) {
                         ruleApplies = true;
-                    } else if (rule.category === "Pharmacy" && (deptLower.includes('pharmacy') || nameUpper.includes('HSN:') || nameUpper.includes('PHARMACY') || deptLower.includes('drug'))) {
+                    } else if (rule.category === "Pharmacy" && (step9DeptLower.includes('pharmacy') || step9NameUpper.includes('HSN:') || step9NameUpper.includes('PHARMACY') || step9DeptLower.includes('drug'))) {
                         ruleApplies = true;
                     } else if (rule.category === "Consumables" && (
-                        deptLower === 'consumables' || 
-                        nameUpper.includes('CONSUMABLE') || 
-                        deptLower.includes('material') || 
-                        nameUpper.includes('CONSU:')
+                        step9DeptLower === 'consumables' || 
+                        step9NameUpper.includes('CONSUMABLE') || 
+                        step9DeptLower.includes('material') || 
+                        step9NameUpper.includes('CONSU:')
                     )) {
                         ruleApplies = true;
                     }
@@ -13686,7 +13755,7 @@
 
                 if (ruleApplies) {
                     if (rule.ruleType === "Cap") {
-                        const rateToCompare = res.expectedTariff !== null ? res.expectedTariff : billedRate;
+                        const rateToCompare = res.expectedTariff !== null ? res.expectedTariff : (Number(item.billedRate) || 0);
                         if (rateToCompare > rule.value) {
                             res.expectedTariff = rule.value;
                             const scopeLabel = rule.serviceId ? `Service #${rule.serviceId}` : rule.category;
@@ -13827,9 +13896,9 @@
             }
 
             if (!customDiscApplied && res.discountApplied === 0 && agreement.discountAgreed) {
-                const discNum = parseFloat(agreement.discountAgreed);
-                if (!isNaN(discNum)) {
-                    res.discountApplied = discNum;
+                const agCatDisc = parseAgreementDiscountForCategory(agreement, deptLower, nameUpper, item.serviceTypeName || '');
+                if (!isNaN(agCatDisc) && agCatDisc > 0) {
+                    res.discountApplied = agCatDisc;
                 }
             }
             if (!customDiscApplied && res.discountApplied === 0) {
@@ -20729,11 +20798,11 @@ Claims & Billing Assurance Desk
                 .map(a => String(a || '').toLowerCase().trim())
                 .filter(Boolean);
 
-            // Pass A (Strict Exact Normalized Match ONLY — Pass B substring matching removed so DAYCARE never steals ONCO DAYCARE and ICU never steals STANDARD-ICU!)
+            // Pass A (Strict Exact Normalized Match ONLY — official unit bed labels are NEVER blocked by generic rateExclusions like 'unit' or 'ratio'!)
             for (const alias of rawAliases) {
                 const normAl = alias.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
                 const found = lowerHeaders.findIndex((h, idx) => {
-                    if (usedCols.has(idx) || isExcludedHeader(h)) return false;
+                    if (usedCols.has(idx)) return false;
                     const nh = h.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
                     return nh === normAl;
                 });
@@ -21655,11 +21724,12 @@ Claims & Billing Assurance Desk
                 const canonical = rule.canonicalField || null;
 
                 if (mode === 'fill_missing') {
+                    const hasBedWiseSnap = snap.bed_rates && Object.keys(snap.bed_rates).length > 0;
                     const hasExisting =
                         (typeof snap.bed_rates[label] === 'number' && !isNaN(snap.bed_rates[label])) ||
                         (typeof snap.rates[upperLabel] === 'number' && !isNaN(snap.rates[upperLabel])) ||
                         (typeof snap.rates[cleanLabel] === 'number' && !isNaN(snap.rates[cleanLabel])) ||
-                        (canonical && typeof snap[canonical] === 'number' && !isNaN(snap[canonical]));
+                        (!hasBedWiseSnap && canonical && typeof snap[canonical] === 'number' && !isNaN(snap[canonical]));
                     if (hasExisting) continue;
                 }
 
@@ -22026,8 +22096,8 @@ Claims & Billing Assurance Desk
             const statusBadge = rec.validation_status === 'VALID' 
                 ? '<span style="background: rgba(16, 185, 129, 0.15); color: #10b981; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;">VALID</span>'
                 : (rec.validation_status === 'WARNING'
-                    ? `<span style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${(rec.validation_warnings || []).join('; ')}">WARN ⚠️</span>`
-                    : `<span style="background: rgba(239, 68, 68, 0.15); color: #ef4444; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${(rec.validation_errors || []).join('; ')}">ERROR ❌</span>`);
+                    ? `<span style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${escapeHtml((rec.validation_warnings || []).join('; '))}">WARN ⚠️</span>`
+                    : `<span style="background: rgba(239, 68, 68, 0.15); color: #ef4444; font-weight: 700; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.68rem;" title="${escapeHtml((rec.validation_errors || []).join('; '))}">ERROR ❌</span>`);
 
             const wardTiers = [];
             if (rec.standard_rate !== null && rec.standard_rate !== undefined) {
@@ -22063,7 +22133,7 @@ Claims & Billing Assurance Desk
                     .map(t => `${t.label}: ${formatWardINR(t.val)}`);
                 rateDetails += `
                     <div style="display: flex; gap: 3px; justify-content: flex-end; margin-top: 3px; flex-wrap: wrap;">
-                        <button type="button" class="soc-ward-toggle-badge" data-ward-count="${wardCount}" onclick="window.toggleSOCWardRates(${idx}, this)" style="background: ${socExpandAllWards ? 'rgba(99, 102, 241, 0.32)' : 'rgba(99, 102, 241, 0.15)'}; color: #818cf8; border: 1px solid ${socExpandAllWards ? '#818cf8' : 'rgba(99, 102, 241, 0.38)'}; font-size: 0.66rem; padding: 2px 6px; border-radius: 4px; font-weight: 700; cursor: pointer; transition: all 0.15s;" title="Click to view ward-wise rates (${tooltipParts.join(' | ')})">
+                        <button type="button" class="soc-ward-toggle-badge" data-ward-count="${wardCount}" onclick="window.toggleSOCWardRates(${idx}, this)" style="background: ${socExpandAllWards ? 'rgba(99, 102, 241, 0.32)' : 'rgba(99, 102, 241, 0.15)'}; color: #818cf8; border: 1px solid ${socExpandAllWards ? '#818cf8' : 'rgba(99, 102, 241, 0.38)'}; font-size: 0.66rem; padding: 2px 6px; border-radius: 4px; font-weight: 700; cursor: pointer; transition: all 0.15s;" title="${escapeHtml('Click to view ward-wise rates (' + tooltipParts.join(' | ') + ')')}">
                             🏥 ${wardCount} Wards ${socExpandAllWards ? '▴' : '▾'}
                         </button>
                     </div>
@@ -22071,8 +22141,8 @@ Claims & Billing Assurance Desk
             }
             if (rec.is_time_based || rec.from_unit !== null && rec.from_unit !== undefined) {
                 const slotBadgeText = (rec.from_unit !== null && rec.from_unit !== undefined && rec.to_unit !== null && rec.to_unit !== undefined)
-                    ? `⏱ ${rec.from_unit}–${rec.to_unit} ${rec.uomid || 'M'}`
-                    : `⏱ /${rec.time_unit || 'time'}`;
+                    ? `⏱ ${escapeHtml(rec.from_unit)}–${escapeHtml(rec.to_unit)} ${escapeHtml(rec.uomid || 'M')}`
+                    : `⏱ /${escapeHtml(rec.time_unit || 'time')}`;
                 rateDetails += `
                     <div style="display: flex; gap: 3px; justify-content: flex-end; margin-top: 2px;">
                         <span style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 0.65rem; padding: 1px 4px; border-radius: 3px; font-weight: 700;">
@@ -22086,9 +22156,9 @@ Claims & Billing Assurance Desk
                 <tr style="border-bottom: 1px solid var(--border);">
                     <td style="padding: 0.45rem 0.5rem; text-align: center; color: var(--text-muted); font-size: 0.72rem;">${idx + 1}</td>
                     <td style="padding: 0.45rem 0.5rem;">${statusBadge}</td>
-                    <td style="padding: 0.45rem 0.5rem; font-family: monospace; font-weight: 700; color: var(--text-main); font-size: 0.76rem;">${rec.id || '—'}</td>
-                    <td style="padding: 0.45rem 0.5rem; color: var(--text-main); font-weight: 600; font-size: 0.78rem;">${rec.name || '—'}</td>
-                    <td style="padding: 0.45rem 0.5rem; color: var(--text-muted); font-size: 0.72rem;">${rec.department || '—'}</td>
+                    <td style="padding: 0.45rem 0.5rem; font-family: monospace; font-weight: 700; color: var(--text-main); font-size: 0.76rem;">${escapeHtml(rec.id || '—')}</td>
+                    <td style="padding: 0.45rem 0.5rem; color: var(--text-main); font-weight: 600; font-size: 0.78rem;">${escapeHtml(rec.name || '—')}</td>
+                    <td style="padding: 0.45rem 0.5rem; color: var(--text-muted); font-size: 0.72rem;">${escapeHtml(rec.department || '—')}</td>
                     <td style="padding: 0.45rem 0.5rem; text-align: right;">${rateDetails}</td>
                 </tr>
             `);
@@ -22096,7 +22166,7 @@ Claims & Billing Assurance Desk
             if (rec.has_room_rates) {
                 const cardsHtml = wardTiers.map(t => `
                     <div style="background: var(--bg-card); border: 1px solid rgba(99, 102, 241, 0.28); border-radius: 6px; padding: 0.32rem 0.55rem; display: flex; flex-direction: column; gap: 1px; min-width: 112px;">
-                        <span style="font-size: 0.63rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;">${t.label}</span>
+                        <span style="font-size: 0.63rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;">${escapeHtml(t.label)}</span>
                         <span style="font-family: monospace; font-size: 0.78rem; font-weight: 800; color: #a5b4fc;">${formatWardINR(t.val)}</span>
                     </div>
                 `).join('');
@@ -22106,9 +22176,9 @@ Claims & Billing Assurance Desk
                         <td colspan="6" style="padding: 0.5rem 0.85rem;">
                             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem; flex-wrap: wrap; gap: 0.4rem;">
                                 <span style="font-size: 0.7rem; font-weight: 800; color: #818cf8; display: flex; align-items: center; gap: 0.35rem;">
-                                    🏥 Ward-Wise Tariff Breakdown — <strong style="color: var(--text-main);">${rec.name || rec.id}</strong> <span style="color: var(--text-muted); font-family: monospace;">(${rec.id || '—'})</span>
+                                    🏥 Ward-Wise Tariff Breakdown — <strong style="color: var(--text-main);">${escapeHtml(rec.name || rec.id)}</strong> <span style="color: var(--text-muted); font-family: monospace;">(${escapeHtml(rec.id || '—')})</span>
                                 </span>
-                                <span style="font-size: 0.68rem; color: var(--text-muted);">Unit: <strong>${rec.unit || 'Per Quantity'}</strong>${rec.effective_from ? ` · Valid: ${rec.effective_from}${rec.effective_to ? ' to ' + rec.effective_to : ''}` : ''}</span>
+                                <span style="font-size: 0.68rem; color: var(--text-muted);">Unit: <strong>${escapeHtml(rec.unit || 'Per Quantity')}</strong>${rec.effective_from ? ` · Valid: ${escapeHtml(rec.effective_from)}${rec.effective_to ? ' to ' + escapeHtml(rec.effective_to) : ''}` : ''}</span>
                             </div>
                             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 0.4rem;">
                                 ${cardsHtml}
@@ -23925,10 +23995,21 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
 
         const billedVal = parseFloat(row.billedRate) || 0;
         const billedPreDisc = parseFloat(row.billedRatePreDiscount) || billedVal;
-        const expectedVal = row.expectedTariff !== null && !isNaN(row.expectedTariff) ? parseFloat(row.expectedTariff) : 0;
-        const diffVal = parseFloat(row.diff) || (billedVal - expectedVal);
+        const hasExpected = row.expectedTariff !== null && row.expectedTariff !== undefined && !isNaN(parseFloat(row.expectedTariff));
+        const expectedVal = hasExpected ? parseFloat(row.expectedTariff) : null;
+        const netExpectedVal = (row.expectedDiscountedRate !== null && row.expectedDiscountedRate !== undefined && !isNaN(parseFloat(row.expectedDiscountedRate)))
+            ? parseFloat(row.expectedDiscountedRate)
+            : expectedVal;
+        const hasDiff = row.diff !== null && row.diff !== undefined && !isNaN(parseFloat(row.diff));
+        const diffVal = hasDiff ? parseFloat(row.diff) : (hasExpected ? (billedVal - netExpectedVal) : null);
         const discPct = row.discountApplied !== undefined ? row.discountApplied : 0;
-        const diffPct = expectedVal > 0 ? ((diffVal / expectedVal) * 100).toFixed(1) : '—';
+        const diffPct = (hasExpected && netExpectedVal > 0 && diffVal !== null) ? ((diffVal / netExpectedVal) * 100).toFixed(1) : '—';
+        const diffBadgeText = (diffVal !== null)
+            ? `${diffVal > 0 ? '+' : ''}₹${Math.round(diffVal).toLocaleString('en-IN')} (${diffPct}%)`
+            : '—';
+        const entitlementText = hasExpected
+            ? `₹${Math.round(netExpectedVal).toLocaleString('en-IN')}`
+            : 'N/A';
 
         body.innerHTML = `
             <!-- TOP CONTEXT RIBBON -->
@@ -23941,9 +24022,9 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
                     </div>
                 </div>
                 <div style="display: flex; gap: 0.5rem; align-items: center;">
-                    <span class="comparison-badge ${statusPillClass}" style="font-size: 0.82rem; padding: 0.35rem 0.75rem;">${row.status || 'Audited'}</span>
+                    <span class="comparison-badge ${statusPillClass}" style="font-size: 0.82rem; padding: 0.35rem 0.75rem;">${escapeHtml(row.status || 'Audited')}</span>
                     <span class="diff-delta-badge ${varianceBadgeClass}">
-                        ${diffVal > 0 ? '+' : ''}₹${Math.round(diffVal).toLocaleString('en-IN')} (${diffPct}%)
+                        ${diffBadgeText}
                     </span>
                 </div>
             </div>
@@ -24014,7 +24095,7 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
                     <div class="split-diff-field">
                         <span class="split-diff-field-label">Tariff Calculation Model</span>
                         <span class="split-diff-field-val" style="font-size: 0.78rem;">
-                            ${row.calcMethod || 'Standard Base Rate with Tiered Category Discount'}
+                            ${escapeHtml(row.calcMethod || 'Standard Base Rate with Tiered Category Discount')}
                         </span>
                     </div>
 
@@ -24031,7 +24112,7 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
                     <div class="split-diff-field highlight-field" style="border-color: rgba(13, 148, 136, 0.4); background: rgba(13, 148, 136, 0.06);">
                         <span class="split-diff-field-label">Agreed Entitlement Tariff</span>
                         <span class="split-diff-field-val" style="font-size: 1.15rem; font-weight: 800; font-family: monospace; color: #0d9488;">
-                            ₹${Math.round(expectedVal).toLocaleString('en-IN')}
+                            ${entitlementText}
                         </span>
                     </div>
                 </div>
@@ -24047,11 +24128,11 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; font-size: 0.8rem;">
                     <div>
                         <span style="color: var(--text-muted); display: block; font-size: 0.72rem; text-transform: uppercase; font-weight: 700;">Root Cause Diagnostic:</span>
-                        <p style="margin: 0.25rem 0 0 0; color: var(--text-main); line-height: 1.4;">${rootCauseDesc}</p>
+                        <p style="margin: 0.25rem 0 0 0; color: var(--text-main); line-height: 1.4;">${escapeHtml(rootCauseDesc)}</p>
                     </div>
                     <div>
                         <span style="color: var(--text-muted); display: block; font-size: 0.72rem; text-transform: uppercase; font-weight: 700;">Contract Clause Citation:</span>
-                        <p style="margin: 0.25rem 0 0 0; color: var(--primary); font-weight: 700; line-height: 1.4;">${clauseRef}</p>
+                        <p style="margin: 0.25rem 0 0 0; color: var(--primary); font-weight: 700; line-height: 1.4;">${escapeHtml(clauseRef)}</p>
                     </div>
                 </div>
 

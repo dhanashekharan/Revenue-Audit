@@ -5820,12 +5820,11 @@ window.APOLLO_UNIT_BED_CATEGORIES = {
     {
       "key": "bed_semi_private",
       "label": "Semi Private",
-      "code": "ICU",
-      "canonicalField": "icu",
-      "isIcu": true,
+      "code": "Semi Private",
+      "canonicalField": "sharing_2",
+      "isIcu": false,
       "aliases": [
         "2 SHARING",
-        "ICU",
         "SEMI PRIVATE",
         "SEMI-PRIVATE",
         "TWIN",
