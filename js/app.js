@@ -1850,7 +1850,10 @@
                     const billedRate = row.billedRate || 0;
                     const expectedDiscountedRate = valNum * (1 - discountApplied / 100);
                     row.expectedDiscountedRate = expectedDiscountedRate;
-                    const diff = billedRate - expectedDiscountedRate;
+                    const effQty = getEffectiveLineQtyMultiplier(row);
+                    const unitDiff = billedRate - expectedDiscountedRate;
+                    const diff = Math.round(unitDiff * effQty * 100) / 100;
+                    row.unitDiff = Math.round(unitDiff * 100) / 100;
                     row.diff = diff;
 
                     let status = "Matching";
@@ -7713,6 +7716,25 @@
             resetAuditBtn();
         }
     }
+    function getEffectiveLineQtyMultiplier(row) {
+        if (!row) return 1;
+        const rawQty = (row.quantity !== null && row.quantity !== undefined && !isNaN(Number(row.quantity)) && Number(row.quantity) !== 0)
+            ? Math.abs(Number(row.quantity))
+            : 1;
+        if (Math.abs(rawQty - 1) <= 0.001) return 1;
+        // Skip multiplying if expectedTariff was ALREADY multiplied by quantity via [TIME-BASED] (e.g. "5 hr × ₹500/unit = ₹2500")
+        const expText = String(row.baseExplanation || row.explanation || '');
+        if (expText.includes('[TIME-BASED]') && expText.includes('×')) return 1;
+        // Skip multiplying if Total Value equals Billed Rate (rate column already holds full line total, not per-unit rate)
+        if (row.totalValue !== null && row.totalValue !== undefined && !isNaN(Number(row.totalValue)) && Number(row.totalValue) !== 0) {
+            if (Math.abs(Math.abs(Number(row.totalValue)) - Math.abs(Number(row.billedRate || 0))) <= 1) {
+                return 1;
+            }
+            return rawQty;
+        }
+        return rawQty;
+    }
+
     function computeRowAuditStatusAndDiff(row) {
         const excludeZero = document.getElementById('chk-exclude-zero') ? document.getElementById('chk-exclude-zero').checked : true;
         if (excludeZero && row.billedRate === 0) {
@@ -7737,7 +7759,10 @@
         if (expectedTariff !== null) {
             const expectedDiscountedRate = expectedTariff * (1 - discountApplied / 100);
             row.expectedDiscountedRate = expectedDiscountedRate;
-            const diff = billedRate - expectedDiscountedRate;
+            const effQty = getEffectiveLineQtyMultiplier(row);
+            const unitDiff = billedRate - expectedDiscountedRate;
+            const diff = Math.round(unitDiff * effQty * 100) / 100;
+            row.unitDiff = Math.round(unitDiff * 100) / 100;
             row.diff = diff;
 
             let status = "Matching";
@@ -9634,7 +9659,9 @@
                     // Recompute diff and status after overrides
                     const netExpected = rowObj.expectedDiscountedRate !== null ? rowObj.expectedDiscountedRate : rowObj.expectedTariff;
                     if (netExpected !== null) {
-                        rowObj.diff = rowObj.billedRate - netExpected;
+                        const effQtyOv = getEffectiveLineQtyMultiplier(rowObj);
+                        rowObj.unitDiff = Math.round((rowObj.billedRate - netExpected) * 100) / 100;
+                        rowObj.diff = Math.round((rowObj.billedRate - netExpected) * effQtyOv * 100) / 100;
                         if (Math.abs(rowObj.diff) < 0.1) {
                             rowObj.status = "Matching";
                         } else if (Math.abs(rowObj.diff) <= 1) {
@@ -9764,7 +9791,9 @@
                     // Recalculate status and difference with the new expected rate
                     const netExpected = row.expectedDiscountedRate !== null ? row.expectedDiscountedRate : row.expectedTariff;
                     if (netExpected !== null) {
-                        row.diff = row.billedRate - netExpected;
+                        const effQtyAn = getEffectiveLineQtyMultiplier(row);
+                        row.unitDiff = Math.round((row.billedRate - netExpected) * 100) / 100;
+                        row.diff = Math.round((row.billedRate - netExpected) * effQtyAn * 100) / 100;
                         if (Math.abs(row.diff) < 0.1) {
                             row.status = "Matching";
                         } else if (Math.abs(row.diff) <= 1) {
@@ -9885,8 +9914,11 @@
             if (row.roomCategory) uniqueRooms.add(row.roomCategory.trim());
             if (row.ipNo) uniqueCases.set(row.ipNo.trim(), row.patientName ? row.patientName.trim() : 'Unknown');
             
-            raisedVal += row.billedRate;
-            verifiedVal += row.billedRate;
+            const lineBilledVal = (row.totalValue !== null && row.totalValue !== undefined && !isNaN(Number(row.totalValue)) && Number(row.totalValue) !== 0)
+                ? Number(row.totalValue)
+                : ((row.billedRate || 0) * getEffectiveLineQtyMultiplier(row));
+            raisedVal += lineBilledVal;
+            verifiedVal += lineBilledVal;
 
             if (row.status === "Matching") {
                 matchesCount++;
@@ -9905,11 +9937,11 @@
             } else if (row.status === "Not Found in Master") {
                 mismatchesCount++;
                 notfoundNos++;
-                notfoundVal += row.billedRate;
+                notfoundVal += lineBilledVal;
             } else if (row.status === "Bed Category Not in SOC") {
                 mismatchesCount++;
                 bedNotFoundNos++;
-                bedNotFoundVal += row.billedRate;
+                bedNotFoundVal += lineBilledVal;
             } else if (row.status === "Round Off Difference") {
                 ignoredCount++;
                 roundNos++;
@@ -9932,7 +9964,7 @@
             } else if (row.status === "Ignored (Excluded Service Type)" || row.isIgnored) {
                 ignoredCount++;
                 excludedStNos++;
-                excludedStVal += (row.billedRate || 0);
+                excludedStVal += lineBilledVal;
             }
         });
 
@@ -10481,21 +10513,23 @@
             const errors = window.getRowValidationErrors(row);
             const hasErr = Object.keys(errors).length > 0;
 
+            const effQtyDisp = getEffectiveLineQtyMultiplier(row);
+            const expectedBaseForPct = ((row.expectedDiscountedRate !== null && row.expectedDiscountedRate !== undefined && row.expectedDiscountedRate > 0) ? row.expectedDiscountedRate : (row.expectedTariff || 0)) * effQtyDisp;
             if (hasErr) {
                 rowClass = 'validation-error-row';
             } else if (row.status === "Overcharged") {
                 badgeClass = 'badge-danger';
                 rowClass = 'discrepancy-row';
                 diffHtml = `+₹${Math.round(row.diff).toLocaleString('en-IN')}`;
-                if (row.expectedTariff > 0) {
-                    diffPctVal = `+${((row.diff / row.expectedTariff) * 100).toFixed(1)}%`;
+                if (expectedBaseForPct > 0) {
+                    diffPctVal = `+${((row.diff / expectedBaseForPct) * 100).toFixed(1)}%`;
                 }
             } else if (row.status === "Undercharged") {
                 badgeClass = 'badge-diff';
                 rowClass = 'discrepancy-row';
                 diffHtml = `-₹${Math.round(Math.abs(row.diff)).toLocaleString('en-IN')}`;
-                if (row.expectedTariff > 0) {
-                    diffPctVal = `-${((Math.abs(row.diff) / row.expectedTariff) * 100).toFixed(1)}%`;
+                if (expectedBaseForPct > 0) {
+                    diffPctVal = `-${((Math.abs(row.diff) / expectedBaseForPct) * 100).toFixed(1)}%`;
                 }
             } else if (row.status.startsWith("Ignored") || row.status === "Round Off Difference") {
                 badgeClass = 'badge-gray';
@@ -11545,12 +11579,13 @@
             { key: 'appliedformula', header: 'Applied % Formula', valFunc: r => r.appliedFormula || '', keys: ['appliedformula', 'applied%formula'] },
             { key: 'variance', header: 'Variance', valFunc: r => r.diff !== null ? r.diff : '', keys: ['variance'] },
             { key: 'variancepercent', header: 'Variance %', valFunc: r => {
+                const effQtyEx = getEffectiveLineQtyMultiplier(r);
                 const netExpected = r.expectedDiscountedRate !== null ? r.expectedDiscountedRate : r.expectedTariff;
                 const variance = r.diff !== null ? r.diff : 0;
                 if (netExpected && netExpected !== 0) {
-                    return ((variance / netExpected) * 100).toFixed(1) + '%';
+                    return ((variance / (netExpected * effQtyEx)) * 100).toFixed(1) + '%';
                 } else if (r.expectedTariff && r.expectedTariff !== 0) {
-                    return ((variance / r.expectedTariff) * 100).toFixed(1) + '%';
+                    return ((variance / (r.expectedTariff * effQtyEx)) * 100).toFixed(1) + '%';
                 }
                 return '0%';
             }, keys: ['variance%', 'variancepercent'] },
@@ -24001,10 +24036,12 @@ Apollo Hospitals Guwahati & BRC Revenue Assurance`;
         const netExpectedVal = (row.expectedDiscountedRate !== null && row.expectedDiscountedRate !== undefined && !isNaN(parseFloat(row.expectedDiscountedRate)))
             ? parseFloat(row.expectedDiscountedRate)
             : expectedVal;
+        const effQtySplit = getEffectiveLineQtyMultiplier(row);
         const hasDiff = row.diff !== null && row.diff !== undefined && !isNaN(parseFloat(row.diff));
-        const diffVal = hasDiff ? parseFloat(row.diff) : (hasExpected ? (billedVal - netExpectedVal) : null);
+        const diffVal = hasDiff ? parseFloat(row.diff) : (hasExpected ? Math.round((billedVal - netExpectedVal) * effQtySplit * 100) / 100 : null);
         const discPct = row.discountApplied !== undefined ? row.discountApplied : 0;
-        const diffPct = (hasExpected && netExpectedVal > 0 && diffVal !== null) ? ((diffVal / netExpectedVal) * 100).toFixed(1) : '—';
+        const expectedLineForPct = hasExpected ? (netExpectedVal * effQtySplit) : 0;
+        const diffPct = (hasExpected && expectedLineForPct > 0 && diffVal !== null) ? ((diffVal / expectedLineForPct) * 100).toFixed(1) : '—';
         const diffBadgeText = (diffVal !== null)
             ? `${diffVal > 0 ? '+' : ''}₹${Math.round(diffVal).toLocaleString('en-IN')} (${diffPct}%)`
             : '—';
