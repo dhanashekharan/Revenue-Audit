@@ -8417,6 +8417,7 @@
 
             // 2. Lookup Expected Rate
             let isOverriddenByLearning = false;
+            let agreementHandled = false;
             if (!isIgnored) {
                 // Check for persistent learned overrides for this customer (hoisted outside row loop; composite ID+ServiceType aware)
                 let learnedOverride = null;
@@ -8438,7 +8439,7 @@
                     explanation = "Learned override applied: Tariff ₹" + expectedTariff + ", Discount " + appliedDiscountPercent + "%" + (learnedOverride.remarks ? " (" + learnedOverride.remarks + ")" : "");
                     isOverriddenByLearning = true;
                 } else {
-                    let agreementHandled = false;
+                    agreementHandled = false;
                     const cleanedRoom = cleanRoomCategory(roomCategory);
                     const isDayCare = cleanedRoom === "DAYCARE" || deptLower.includes("day care") || rateType.toLowerCase().includes("day care") || nameUpper.includes("DAY CARE") || nameUpper.includes("DAYCARE");
 
